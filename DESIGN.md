@@ -519,6 +519,16 @@ func exportSession(ctx context.Context) (Session, error) {
   (`storage.GetCookies` from `github.com/chromedp/cdproto/storage` is the current API; the
   `network` variant is deprecated.) The exported `Session` lives in memory for the run;
   the durable credential is always the profile directory itself.
+- **A check that could not be made is tried again soon.** The interval counts from the last
+  warmup anyone made, the one at the start of a backup run included. After a warmup that ends
+  in `WARMUP_FAILED` the next one comes 5 minutes later, then 15, then an hour, and only then
+  falls back to `keepalive_interval`; those waits are `schedule.warmup_retries`. Measured 2026-12-22 on the home server: every warmup
+  that could not be made, in the daemon's log and in its run history, was Chrome starting more slowly than chromedp's own
+  limits allow (20 s to print its DevTools address, 10 s to answer on it). Those limits are
+  now a minute and 30 s, and are the `[browser]` settings `start_timeout` and
+  `connect_timeout`, with `warmup_timeout` bounding a whole attempt. When only the next keepalive tried again, a slow start kept the
+  "needs attention" warning on for up to twelve hours, and a press of "Check now" cleared it
+  every time.
 - **Sync-time flow.** Every sync run begins with a warmup, so the HTTP client always
   starts with fresh cookies and a fresh `at` token.
 - **Staleness detection in the HTTP client.** Mid-run, credentials are considered stale
@@ -1088,6 +1098,12 @@ key_file  = ""
 [schedule]
 sync_at            = "03:30"   # daily, local time; re-read before every check
 keepalive_interval = "12h"
+warmup_retries     = ["5m", "15m", "1h"]   # after a warmup that could not be made; [] = wait for the keepalive
+
+[browser]
+start_timeout   = "1m"    # Chrome printing its DevTools address; chromedp's own is 20s
+connect_timeout = "30s"   # then answering on it; chromedp's own is 10s
+warmup_timeout  = "2m"    # one whole attempt, page load included
 
 [limits]
 download_workers    = 3
@@ -1278,7 +1294,7 @@ moves to another address.
 |---|---|---|---|
 | Cookies stale mid-run | Redirect to accounts.google.com / 401 / login HTML | One warmup + single retry, else abort run | `sync_runs.outcome`, notify on abort |
 | Session dead (re-auth needed) | Warmup cannot reach logged-in photos.google.com | `AUTH_REQUIRED`: suspend syncs, keep gentle keepalive probing | notify `auth_required` with `/reauth` link, unhealthy healthcheck, `status`, banner on every web page |
-| Warmup could not be made | Browser will not start, no network, timeout — anything that is not Google saying no | `WARMUP_FAILED`: keep the session and the last verdict, retry on the next keepalive; never ask for a sign-in the user cannot usefully give | notify `warmup_failed`, warn banner on every web page, `session_problem` in Home Assistant |
+| Warmup could not be made | Browser will not start, no network, timeout — anything that is not Google saying no | `WARMUP_FAILED`: keep the session and the last verdict, retry after 5 min, 15 min and 1 h (`schedule.warmup_retries`), then on the keepalive interval; never ask for a sign-in the user cannot usefully give | notify `warmup_failed`, warn banner on every web page, `session_problem` in Home Assistant |
 | Login rejected as automated | `signin/rejected` URL during login | Surface clearly on the `/reauth` page; retry via desktop-run-container fallback (§6) | `/reauth` page |
 | Protocol drift | Strict decoders → `ErrProtocolDrift`, naming the position and a scrubbed skeleton of the payload | One album: skip it, finish `partial`, name it on the run. No album decoded: abort the run as `drift` | `sync_runs.outcome`, the run's detail line on `/runs`, and after a `drift` a warn banner on every page |
 | Followed album gone from Google | Its `last_seen_at` predates the refresh at the top of the run | Do not walk it, finish `partial`, name it and say to unfollow it. Album listing named nothing at all: abort the run instead | `sync_runs.outcome`, the run's detail line on `/runs` |
@@ -1872,11 +1888,13 @@ Assistant's own MQTT Discovery so nothing has to be written in YAML at the other
 - **Availability.** `<topic_prefix>/availability` carries `online`/`offline`, set as the
   client's last will and said again on the way out, so the entities grey out rather than
   freeze at their last value when the container stops.
-- **Control.** Two buttons (back up now, refresh albums) and a whole-library selector publish
-  to `<topic_prefix>/command/<name>`; per-album mode goes to
+- **Control.** Three buttons (back up now, refresh albums, check the Google session) and a
+  whole-library selector publish to `<topic_prefix>/command/<name>`; per-album mode goes to
   `<topic_prefix>/album/<id>/mode/set`. Every one of them goes through the same runner and
   store the web UI's buttons use, so a run asked for from a dashboard is refused by the same
-  one-run-at-a-time rule as one asked for from the page.
+  one-run-at-a-time rule as one asked for from the page. The check-session button is the one
+  that does not touch the runner: it runs the same warmup as the Google page's "Check now",
+  in the background, and the `session_problem` sensor updates when it finishes.
 - **Failure policy.** A broker that cannot be reached is retried every 30 seconds, or at once
   when the settings are saved, and the last refusal is shown on the settings page with the
   reason the broker gave. It stops nothing else: a house automation system is not a reason to

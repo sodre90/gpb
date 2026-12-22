@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"gpb/internal/auth"
+	"gpb/internal/config"
 )
 
 func liveClient(t *testing.T) *Client {
@@ -34,7 +35,7 @@ func liveClient(t *testing.T) *Client {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	session, err := auth.NewManager(dataDir + "/profile").Warmup(ctx)
+	session, err := auth.NewManager(dataDir+"/profile", config.Defaults().Browser).Warmup(ctx)
 	if err != nil {
 		t.Fatalf("warming up the profile: %v", err)
 	}

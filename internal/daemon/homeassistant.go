@@ -157,9 +157,11 @@ func percentOf(done, known int) int {
 	return done * 100 / known
 }
 
-// StartSync, RefreshAlbums, SetLibraryMode and SetAlbumMode are what Home Assistant may ask for.
-// They go through the same runner and store the web UI's own buttons use, so a run asked for from
-// a dashboard is refused by the same one-run-at-a-time rule as one asked for from the page.
+// StartSync, RefreshAlbums, CheckSession, SetLibraryMode and SetAlbumMode are what Home Assistant
+// may ask for. They go through the same runner and store the web UI's own buttons use, so a run
+// asked for from a dashboard is refused by the same one-run-at-a-time rule as one asked for from
+// the page. CheckSession is the exception: it goes through the same warmup as the web page's
+// Check now button, not through the runner.
 func (d *Daemon) StartSync(reason string) error {
 	return d.runner.StartSync(reason)
 }

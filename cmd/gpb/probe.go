@@ -42,7 +42,7 @@ func runProbe(ctx context.Context, args []string) error {
 			return err
 		}
 
-		session, err := auth.NewManager(cfg.ProfileDir()).Warmup(ctx)
+		session, err := auth.NewManager(cfg.ProfileDir(), cfg.Browser).Warmup(ctx)
 		if err != nil {
 			return err
 		}

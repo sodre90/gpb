@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"gpb/internal/config"
+
 	"github.com/chromedp/cdproto/network"
 )
 
@@ -126,7 +128,7 @@ func cookieNames(cookies []*http.Cookie) map[string]bool {
 }
 
 func TestAcquireProfileIsExclusive(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewManager(t.TempDir(), config.Defaults().Browser)
 
 	if !manager.AcquireProfile() {
 		t.Fatal("the first acquire failed")
@@ -154,7 +156,7 @@ func TestAcquiringTheProfileClearsAKilledBrowsersLock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	manager := NewManager(profileDir)
+	manager := NewManager(profileDir, config.Defaults().Browser)
 	if !manager.AcquireProfile() {
 		t.Fatal("the profile could not be acquired")
 	}
@@ -168,7 +170,7 @@ func TestAcquiringTheProfileClearsAKilledBrowsersLock(t *testing.T) {
 // The web handler that closes the login browser redirects the moment this returns, so the
 // in-flight flag has to be set by then — not merely soon after, on the warmup's goroutine.
 func TestWarmupInBackgroundFlagsItselfBeforeReturning(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewManager(t.TempDir(), config.Defaults().Browser)
 	manager.AcquireProfile()
 
 	release := make(chan struct{})
@@ -204,7 +206,7 @@ func eventually(condition func() bool) bool {
 // Shutdown cancels whatever warmup is in flight. That says nothing about the Google session,
 // so it must not overwrite a healthy verdict with a failure and page the user on the way out.
 func TestACancelledWarmupLeavesTheVerdictAlone(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewManager(t.TempDir(), config.Defaults().Browser)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -229,7 +231,7 @@ func TestACancelledWarmupLeavesTheVerdictAlone(t *testing.T) {
 // asks the user for the one remedy that cannot help, and buries the day Google really does sign
 // them out under a fortnight of network blips saying the same thing.
 func TestAWarmupThatCouldNotBeMadeIsNotASignedOutSession(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewManager(t.TempDir(), config.Defaults().Browser)
 	live := &Session{token: "token", userAgent: "Chrome"}
 	manager.record(live, nil)
 
@@ -250,7 +252,7 @@ func TestAWarmupThatCouldNotBeMadeIsNotASignedOutSession(t *testing.T) {
 
 // Google saying no is the one thing that does mean sign in again, and it must still say so.
 func TestASignInPageLandingIsRecordedAsAuthRequired(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewManager(t.TempDir(), config.Defaults().Browser)
 	manager.record(&Session{token: "token"}, nil)
 
 	manager.record(nil, fmt.Errorf("%w: landed on accounts.google.com", ErrAuthRequired))
@@ -264,7 +266,7 @@ func TestASignInPageLandingIsRecordedAsAuthRequired(t *testing.T) {
 }
 
 func TestStatusStartsUnknown(t *testing.T) {
-	status := NewManager(t.TempDir()).Status()
+	status := NewManager(t.TempDir(), config.Defaults().Browser).Status()
 	if status.State != StateUnknown {
 		t.Errorf("a fresh manager reports %q, want %q", status.State, StateUnknown)
 	}
@@ -276,7 +278,7 @@ func TestStatusStartsUnknown(t *testing.T) {
 func TestAvailableNamesEveryMissingBinary(t *testing.T) {
 	t.Setenv("GPB_CHROME_PATH", filepath.Join(t.TempDir(), "no-such-chromium"))
 
-	err := NewReauthStack(NewManager(t.TempDir()), t.TempDir()).Available()
+	err := NewReauthStack(NewManager(t.TempDir(), config.Defaults().Browser), t.TempDir()).Available()
 	if !errors.Is(err, ErrReauthUnavailable) {
 		t.Fatalf("Available() = %v, want ErrReauthUnavailable", err)
 	}
@@ -290,7 +292,7 @@ func TestAvailableNamesEveryMissingBinary(t *testing.T) {
 func TestStartRefusesCleanlyWithoutItsDependencies(t *testing.T) {
 	t.Setenv("GPB_CHROME_PATH", filepath.Join(t.TempDir(), "no-such-chromium"))
 
-	manager := NewManager(t.TempDir())
+	manager := NewManager(t.TempDir(), config.Defaults().Browser)
 	stack := NewReauthStack(manager, t.TempDir())
 
 	if err := stack.Start("session"); !errors.Is(err, ErrReauthUnavailable) {
@@ -308,7 +310,7 @@ func TestStartRefusesCleanlyWithoutItsDependencies(t *testing.T) {
 // stack with nothing running must name nobody — otherwise a stale owner keeps the next session
 // locked out of a browser that no longer exists.
 func TestAStackWithNothingRunningNamesNoOwner(t *testing.T) {
-	stack := NewReauthStack(NewManager(t.TempDir()), t.TempDir())
+	stack := NewReauthStack(NewManager(t.TempDir(), config.Defaults().Browser), t.TempDir())
 	if owner := stack.Owner(); owner != "" {
 		t.Errorf("a stack that never started names %q as its owner", owner)
 	}
@@ -322,7 +324,7 @@ func TestAStackWithNothingRunningNamesNoOwner(t *testing.T) {
 // A machine with its own screen skips the VNC chain entirely — on macOS it must, since
 // Chrome there cannot draw into an X display at any price.
 func TestHostDisplayNeedsOnlyABrowser(t *testing.T) {
-	stack := NewReauthStack(NewManager(t.TempDir()), t.TempDir())
+	stack := NewReauthStack(NewManager(t.TempDir(), config.Defaults().Browser), t.TempDir())
 	stack.display = hostDisplay
 
 	if got := stack.requiredBinaries(); len(got) != 1 {
@@ -337,7 +339,7 @@ func TestHostDisplayNeedsOnlyABrowser(t *testing.T) {
 }
 
 func TestVirtualDisplayNeedsTheWholeChain(t *testing.T) {
-	stack := NewReauthStack(NewManager(t.TempDir()), t.TempDir())
+	stack := NewReauthStack(NewManager(t.TempDir(), config.Defaults().Browser), t.TempDir())
 	stack.display = virtualDisplay
 
 	if got := stack.requiredBinaries(); len(got) != 4 {
@@ -355,7 +357,7 @@ func TestVirtualDisplayNeedsTheWholeChain(t *testing.T) {
 // agree on how the cookie jar is encrypted. If they drift, the warmup cannot decrypt what
 // the login wrote and throws the entire jar away — a completed sign-in silently evaporates.
 func TestHeadfulBrowserMatchesChromedpCookieEncryption(t *testing.T) {
-	stack := NewReauthStack(NewManager(t.TempDir()), t.TempDir())
+	stack := NewReauthStack(NewManager(t.TempDir(), config.Defaults().Browser), t.TempDir())
 
 	args := stack.chromeArgs()
 	for _, required := range []string{cookieEncryptionFlag, "--password-store=basic"} {
