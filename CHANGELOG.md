@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The album list has a "Backed up first" switch.** The albums being backed up used to sit above
+  the rest only until you clicked a column heading, while the heading still said "Created" as if
+  the list were in plain date order. They now lead each table under any column you sort by, the
+  switch beside Favourites turns that off, and the choice is remembered in your browser and shown
+  in the address, including the Albums link in the top bar. It is on by default.
+
 ## 0.5.4 — 2026-11-03
 
 - **A few items that keep failing the same way no longer cancel the whole night.** From late

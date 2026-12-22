@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"gpb/internal/store"
 )
@@ -26,6 +27,10 @@ type albumsQuery struct {
 	// in the page's script, unlike the title search beside it, because sorting reloads the page:
 	// a filter held in the browser would be dropped by the first click on a heading.
 	FavouritesOnly bool
+	// GroupFollowed leads each table with the albums being backed up, under whichever column is
+	// sorted. It is stated in the URL on every link, and remembered in a cookie for the links
+	// that say nothing, so the order on the page is always one somebody can see and change.
+	GroupFollowed bool
 }
 
 // sortableColumn pairs a heading with the comparison behind it. Comparisons are written
@@ -95,11 +100,16 @@ func backupRank(mode store.SyncMode) int {
 
 // queryFrom reads the list's state out of a request. An unknown column is not an error worth a
 // page about — a hand-edited or stale link simply gets the default order, and the disclosure is
-// read either way so a bad sort key cannot also close the section.
+// read either way so a bad sort key cannot also close the section. The grouping is the same: an
+// unknown value is ignored, and the remembered choice, or failing that the default, stands.
 func queryFrom(r *http.Request) albumsQuery {
 	query := albumsQuery{
 		BundlesOpen:    r.URL.Query().Get("bundles") == openBundles,
 		FavouritesOnly: r.URL.Query().Get("favourites") == onlyFavourites,
+		GroupFollowed:  rememberedGrouping(r),
+	}
+	if followed, stated := groupingFrom(r.URL.Query().Get("group")); stated {
+		query.GroupFollowed = followed
 	}
 	if key := r.URL.Query().Get("sort"); columnFor(key) != nil {
 		query.Key = key
@@ -109,9 +119,65 @@ func queryFrom(r *http.Request) albumsQuery {
 }
 
 const (
-	openBundles    = "open"
-	onlyFavourites = "only"
+	openBundles     = "open"
+	onlyFavourites  = "only"
+	groupedFollowed = "followed"
+	ungrouped       = "none"
 )
+
+// groupingCookie is the browser's memory of the grouping, for the links that carry none. It is
+// a view preference and not part of the session, so signing out leaves it alone.
+const groupingCookie = "gpb_albums_group"
+
+const groupingCookieLifetime = 365 * 24 * time.Hour
+
+// groupingFrom reads the value of a group parameter or cookie. The second result is false for
+// anything but the two values the page writes.
+func groupingFrom(value string) (followed, stated bool) {
+	switch value {
+	case groupedFollowed:
+		return true, true
+	case ungrouped:
+		return false, true
+	}
+	return false, false
+}
+
+func groupingValue(followed bool) string {
+	if followed {
+		return groupedFollowed
+	}
+	return ungrouped
+}
+
+// rememberedGrouping is the choice the cookie holds, or the default, which is on: with 181 albums
+// of which a handful are followed, the followed ones are what the page is for.
+func rememberedGrouping(r *http.Request) bool {
+	if cookie, err := r.Cookie(groupingCookie); err == nil {
+		if followed, stated := groupingFrom(cookie.Value); stated {
+			return followed
+		}
+	}
+	return true
+}
+
+// rememberGrouping stores the grouping a request asked for explicitly. A request that said
+// nothing leaves the cookie as it was, so a stale link cannot overwrite the choice.
+func (s *Server) rememberGrouping(w http.ResponseWriter, r *http.Request) {
+	followed, stated := groupingFrom(r.URL.Query().Get("group"))
+	if !stated {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     groupingCookie,
+		Value:    groupingValue(followed),
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.cfg.Web.TLS.Enabled(),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(groupingCookieLifetime.Seconds()),
+	})
+}
 
 func columnFor(key string) *sortableColumn {
 	for index := range sortableColumns {
@@ -134,17 +200,8 @@ func (o albumsQuery) effective() (*sortableColumn, bool) {
 	return columnFor(defaultSortKey), true
 }
 
-// unchosen reports that nobody has picked a column, which is the only arrangement that keeps the
-// followed albums on top. Somebody who clicked a heading asked for that column and nothing else;
-// somebody who clicked nothing is looking at 181 albums of which a handful are being backed up,
-// and burying those under a hundred they have never followed is what the list is for avoiding.
-func (o albumsQuery) unchosen() bool {
-	return columnFor(o.Key) == nil
-}
-
 func (o albumsQuery) sort(rows []albumRow) {
 	column, descending := o.effective()
-	pinFollowed := o.unchosen()
 
 	slices.SortStableFunc(rows, func(a, b albumRow) int {
 		// A star is the user's own answer to which of 181 albums matters, and it outranks every
@@ -154,7 +211,7 @@ func (o albumsQuery) sort(rows []albumRow) {
 		if ranked := favouriteRank(a) - favouriteRank(b); ranked != 0 {
 			return ranked
 		}
-		if pinFollowed {
+		if o.GroupFollowed {
 			if ranked := backupRank(a.Mode) - backupRank(b.Mode); ranked != 0 {
 				return ranked
 			}
@@ -263,9 +320,9 @@ func (o albumsQuery) keep(query url.Values) url.Values {
 	return query
 }
 
-// keepWhatIsShown carries the two decisions about which rows are on the page at all, as opposed
-// to the order they are in. Both have to survive a sort link, or clicking a heading would put
-// back the hundred rows the reader had just narrowed away.
+// keepWhatIsShown carries the decisions about which rows are on the page, and how they are
+// grouped, as opposed to the column they are ordered by. All of them have to survive a sort
+// link, or clicking a heading would put back the hundred rows the reader had just narrowed away.
 func (o albumsQuery) keepWhatIsShown(query url.Values) {
 	if o.BundlesOpen {
 		query.Set("bundles", openBundles)
@@ -273,6 +330,7 @@ func (o albumsQuery) keepWhatIsShown(query url.Values) {
 	if o.FavouritesOnly {
 		query.Set("favourites", onlyFavourites)
 	}
+	query.Set("group", groupingValue(o.GroupFollowed))
 }
 
 // toggleFavouritesLink is the filter header's own control: this same page with the filter the
@@ -283,20 +341,19 @@ func (o albumsQuery) toggleFavouritesLink() string {
 	return flipped.link()
 }
 
+// toggleGroupLink is the grouping's own control: this same page with it the other way about.
+func (o albumsQuery) toggleGroupLink() string {
+	flipped := o
+	flipped.GroupFollowed = !o.GroupFollowed
+	return flipped.link()
+}
+
 func (o albumsQuery) link() string {
-	query := o.keep(url.Values{})
-	if len(query) == 0 {
-		return albumsPath
-	}
-	return albumsPath + "?" + query.Encode()
+	return albumsPath + "?" + o.keep(url.Values{}).Encode()
 }
 
 // suffix is the same order as something a form can post back through, since a form action is
 // a URL and not a query the handler can be handed directly.
 func (o albumsQuery) suffix() string {
-	query := o.keep(url.Values{})
-	if len(query) == 0 {
-		return ""
-	}
-	return "?" + query.Encode()
+	return "?" + o.keep(url.Values{}).Encode()
 }

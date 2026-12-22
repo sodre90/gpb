@@ -881,10 +881,14 @@ srv := &http.Server{Addr: cfg.Web.Listen, Handler: protection.Handler(mux)}
   `needs_review` badge. The `[Library]` pseudo-row sits on top. A "Sync now" button asks
   the daemon for an immediate run (reports "already running" when it is). Works entirely
   without JS.
-  *Built,* with three deviations. **(a)** Followed albums sort to the top of the default
-  arrangement: with 181 albums and a handful followed, title order buries the only rows worth
-  watching. A heading that was clicked sorts by that column alone, or there would be a column
-  nobody could sort by. **(b)** A
+  *Built,* with three deviations. **(a)** A **Backed up first** toggle leads each table
+  with the albums being backed up, under whichever column is sorted: with 181 albums and a
+  handful followed, title order buries the only rows worth watching. It is on by default, kept
+  in the URL as `group=followed` or `group=none` on every link and form, and remembered per
+  browser in a `gpb_albums_group` cookie for the links that say nothing, such as the one in the
+  top bar. The first version pinned followed albums only while no heading had been clicked. That
+  hidden rule left the "Created ▾" arrow lying about the order on screen, and vanished on the
+  first click of a heading; a control that can be seen and switched off does neither. **(b)** A
   "Refresh album list" button was added — without it a fresh install shows an empty table
   and no way forward, since nothing populates `albums` until Google is asked. **(c)** No
   `[Library]` row *in the table*: it is a card above it instead. It is the only entry carrying a

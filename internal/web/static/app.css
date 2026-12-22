@@ -610,7 +610,8 @@ table.albums td.albums-star {
   font-size: var(--t-small);
 }
 
-.albums-favourites {
+.albums-favourites,
+.albums-grouping {
   padding: var(--s-2) var(--s-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-s);
@@ -620,13 +621,15 @@ table.albums td.albums-star {
   white-space: nowrap;
 }
 
-.albums-favourites:hover {
+.albums-favourites:hover,
+.albums-grouping:hover {
   background: var(--tint);
 }
 
 /* aria-current is the fact itself — this link is the view you are looking at — so the styling
    and the screen reader are reading the same attribute rather than agreeing by hand. */
-.albums-favourites[aria-current] {
+.albums-favourites[aria-current],
+.albums-grouping[aria-current] {
   border-color: var(--warn);
   background: color-mix(in srgb, var(--warn) 14%, transparent);
   font-weight: 600;
