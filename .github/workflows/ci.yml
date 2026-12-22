@@ -11,10 +11,6 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The runner is on UTC. TestMonthsFoldOnTheCaptionsClock sets TZ in-test, but SQLite's
-    # libc reads the zone the process started with, so that test fails under UTC.
-    env:
-      TZ: Europe/Budapest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

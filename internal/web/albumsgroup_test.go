@@ -210,3 +210,35 @@ func TestTheTopBarOpensAlbumsInTheRememberedGrouping(t *testing.T) {
 		t.Errorf("the live top bar loses the grouping or the current page; body was:\n%s", liveRecorder.Body.String())
 	}
 }
+
+func TestTheTopBarMatchesTheGroupingTheToggleJustAskedFor(t *testing.T) {
+	server, _ := testServer(t)
+	handler := server.Handler()
+	seedGroupingAlbums(t, server)
+	cookie := login(t, handler)
+
+	cases := []struct {
+		name   string
+		path   string
+		cookie string
+		want   string
+	}{
+		{"none without cookie", "/albums?group=none", "", `<a href="/albums?group=none" aria-current="page"`},
+		{"none overriding followed cookie", "/albums?group=none", groupedFollowed, `<a href="/albums?group=none" aria-current="page"`},
+		{"followed overriding none cookie", "/albums?group=followed", ungrouped, `<a href="/albums?group=followed" aria-current="page"`},
+		{"invalid value keeps none cookie", "/albums?group=sideways", ungrouped, `<a href="/albums?group=none" aria-current="page"`},
+	}
+
+	for _, tc := range cases {
+		request := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		request.AddCookie(cookie)
+		if tc.cookie != "" {
+			request.AddCookie(&http.Cookie{Name: groupingCookie, Value: tc.cookie})
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if !strings.Contains(recorder.Body.String(), tc.want) {
+			t.Errorf("%s: top bar is missing %q; body was:\n%s", tc.name, tc.want, recorder.Body.String())
+		}
+	}
+}

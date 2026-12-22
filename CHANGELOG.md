@@ -7,6 +7,19 @@
   the list were in plain date order. They now lead each table under any column you sort by, the
   switch beside Favourites turns that off, and the choice is remembered in your browser and shown
   in the address, including the Albums link in the top bar. It is on by default.
+  Contributed by Mihaly Laszlo Molnar.
+- **Session checks tolerate slower Chrome starts, retry soon when one fails, and can be triggered
+  from Home Assistant.** Chrome's start, connect and whole-attempt warmup timeouts are now longer
+  and configurable under `[browser]`, a check that could not be made is retried on a configurable
+  `schedule.warmup_retries` ladder (5m, 15m, 1h by default) before falling back to the keepalive
+  interval, and Home Assistant gains a "Check Google session" button. Contributed by Mihaly Laszlo
+  Molnar.
+- **Unfollowing a large album mid-run or hitting a repeated unrecognised download host no longer
+  trips the circuit breaker.** Items skipped because their album was unfollowed mid-run and items
+  repeating the same unrecognised-host refusal are kept out of the breaker's count, while first-time
+  unknown hosts still count and are still refused.
+- **Built with Go 1.26.12**, with updated dependencies, GitHub Actions CI (`go test` and
+  `govulncheck`), and Dependabot configuration. Contributed by Mihaly Laszlo Molnar.
 
 ## 0.5.4 — 2026-11-03
 

@@ -27,6 +27,9 @@ type statusView struct {
 
 func (s *Server) handleWarmup(w http.ResponseWriter, r *http.Request) {
 	_, err := s.auth.Warmup(r.Context())
+	if s.onWarmup != nil {
+		s.onWarmup(err)
+	}
 
 	switch {
 	case err == nil:

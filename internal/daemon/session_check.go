@@ -57,6 +57,12 @@ func (k *keepaliveClock) due(now time.Time, status auth.Status) (trigger string,
 	return trigger, true
 }
 
+func (k *keepaliveClock) skipped(trigger string) {
+	if trigger == "retry" && k.retries > 0 {
+		k.retries--
+	}
+}
+
 func (k *keepaliveClock) retryWait() time.Duration {
 	if k.retries >= len(k.retryWaits) {
 		return k.interval
@@ -76,12 +82,19 @@ func latest(a, b time.Time) time.Time {
 // is not the place to wait one out. The verdict reaches Home Assistant through the state it
 // already reads.
 func (d *Daemon) CheckSession(reason string) error {
+	if d.reauth != nil && d.reauth.Running() {
+		return errors.New("a browser login is in progress")
+	}
 	if d.auth.Status().Warming {
 		return errors.New("the Google session is already being checked")
 	}
+	parent := d.backgroundContext()
+	if parent.Err() != nil {
+		return parent.Err()
+	}
 
 	log.Printf("daemon: session check asked for (%s)", reason)
-	ctx, cancel := context.WithTimeout(context.Background(), d.backgroundCheckTimeout())
+	ctx, cancel := context.WithTimeout(parent, d.backgroundCheckTimeout())
 	d.auth.WarmupInBackground(ctx, func(_ *auth.Session, err error) {
 		defer cancel()
 		d.reportWarmup("asked-for", err)

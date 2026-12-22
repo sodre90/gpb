@@ -35,6 +35,9 @@ type Daemon struct {
 	web    *web.Server
 	bridge *homeassistant.Bridge
 
+	ctxMu  sync.RWMutex
+	runCtx context.Context
+
 	stateMu           sync.Mutex
 	lastReportedState auth.State
 
@@ -73,11 +76,16 @@ func New(cfg config.Config) (*Daemon, error) {
 		Runs:          daemon.runner,
 		Notify:        daemon.Notify,
 		HomeAssistant: daemon.bridge,
+		OnWarmup:      func(err error) { daemon.reportWarmup("web ui", err) },
 	})
 	return daemon, nil
 }
 
 func (d *Daemon) Run(ctx context.Context) error {
+	d.ctxMu.Lock()
+	d.runCtx = ctx
+	d.ctxMu.Unlock()
+
 	log.Printf("daemon: gpb %s", version.Current)
 
 	if !d.cfg.HasPassword() {
@@ -200,22 +208,28 @@ func (d *Daemon) keepalive(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			if trigger, due := clock.due(now, d.auth.Status()); due {
-				d.warmupOnce(ctx, trigger)
+				if errors.Is(d.warmupOnce(ctx, trigger), auth.ErrProfileBusy) {
+					clock.skipped(trigger)
+				}
 			}
 		}
 	}
 }
 
-func (d *Daemon) warmupOnce(ctx context.Context, trigger string) {
+func (d *Daemon) warmupOnce(ctx context.Context, trigger string) error {
 	log.Printf("daemon: %s warmup starting", trigger)
 	_, err := d.auth.Warmup(ctx)
 	d.reportWarmup(trigger, err)
+	return err
 }
 
 func (d *Daemon) reportWarmup(trigger string, err error) {
 	switch {
 	case errors.Is(err, auth.ErrProfileBusy):
 		log.Printf("daemon: %s warmup skipped, a browser login or another check holds the profile", trigger)
+		return
+	case errors.Is(err, context.Canceled):
+		log.Printf("daemon: %s warmup cancelled", trigger)
 		return
 	case err != nil:
 		log.Printf("daemon: %s warmup failed: %v", trigger, err)
@@ -260,16 +274,34 @@ func (d *Daemon) reauthLink() string {
 	return strings.TrimSuffix(d.cfg.Web.ExternalURL, "/") + "/reauth"
 }
 
+func (d *Daemon) backgroundContext() context.Context {
+	d.ctxMu.RLock()
+	defer d.ctxMu.RUnlock()
+	if d.runCtx == nil {
+		return context.Background()
+	}
+	return d.runCtx
+}
+
 // verifyAfterReauth returns as soon as the check is registered. It runs on the web handler
 // that closed the login browser, which is holding a redirect open — but the warmup itself
 // can take a minute, and the page it redirects to has to already know a check is under way.
 func (d *Daemon) verifyAfterReauth(reason string) {
+	parent := d.backgroundContext()
+	if parent.Err() != nil {
+		log.Printf("daemon: post-reauth warmup skipped (%s): %v", reason, parent.Err())
+		return
+	}
+
 	log.Printf("daemon: post-reauth warmup starting (%s)", reason)
 
-	ctx, cancel := context.WithTimeout(context.Background(), d.backgroundCheckTimeout())
+	ctx, cancel := context.WithTimeout(parent, d.backgroundCheckTimeout())
 	d.auth.WarmupInBackground(ctx, func(_ *auth.Session, err error) {
 		defer cancel()
 		d.reportWarmup("post-reauth", err)
+		if errors.Is(err, context.Canceled) || parent.Err() != nil {
+			return
+		}
 		d.Notify("reauth_finished", "browser login closed ("+reason+"); session is now "+string(d.auth.Status().State))
 	})
 }

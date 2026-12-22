@@ -450,4 +450,21 @@ func TestValidateRejectsUnusableWarmupSettings(t *testing.T) {
 			t.Errorf("%s was accepted", name)
 		}
 	}
+
+	cfg := Defaults()
+	cfg.Browser = Browser{}
+	for range 20 {
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "browser.start_timeout") {
+			t.Fatalf("all-zero browser timeouts reported %v, want browser.start_timeout first", err)
+		}
+	}
+
+	cfg = Defaults()
+	cfg.Browser.ConnectTimeout = Duration{}
+	cfg.Browser.WarmupTimeout = Duration{}
+	for range 20 {
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "browser.connect_timeout") {
+			t.Fatalf("zero connect/warmup timeouts reported %v, want browser.connect_timeout first", err)
+		}
+	}
 }

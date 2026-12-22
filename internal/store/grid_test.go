@@ -1,8 +1,11 @@
 package store
 
 import (
+	"os"
+	"os/exec"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,9 +33,23 @@ func seedDatedAlbum(t *testing.T, store *Store, captures map[string]time.Time) s
 // A month header over a cell whose caption names the previous month would read as a bug, so
 // the fold has to use the caption's clock — local time — rather than the stored UTC.
 func TestMonthsFoldOnTheCaptionsClock(t *testing.T) {
-	// The fold happens inside SQLite, which reads the zone from the environment the way libc
-	// does, so the environment is what the test sets; TZ is how the daemon is told its zone too.
-	t.Setenv("TZ", "Europe/Budapest")
+	// modernc.org/libc reads environ once at startup on Linux, so t.Setenv("TZ", ...) inside
+	// this process arrives too late for SQLite. Re-exec this test in a child process so libc
+	// starts with Europe/Budapest even when the test suite runs under UTC.
+	if os.Getenv("GPB_TEST_BUDAPEST_CLOCK") == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMonthsFoldOnTheCaptionsClock$")
+		env := make([]string, 0, len(os.Environ())+2)
+		for _, entry := range os.Environ() {
+			if !strings.HasPrefix(entry, "TZ=") {
+				env = append(env, entry)
+			}
+		}
+		cmd.Env = append(env, "TZ=Europe/Budapest", "GPB_TEST_BUDAPEST_CLOCK=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("running in Europe/Budapest failed: %v\n%s", err, output)
+		}
+		return
+	}
 
 	store := openTestStore(t)
 	// 23:30 UTC on 31 July is 01:30 on 1 August in Budapest.

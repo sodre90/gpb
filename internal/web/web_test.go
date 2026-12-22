@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -757,11 +758,14 @@ func TestHealthzIsUnauthenticatedAndTerse(t *testing.T) {
 
 // googleIn is a Google session in whatever state the test needs, which no test can drive a real
 // browser into.
-type googleIn struct{ state auth.State }
+type googleIn struct {
+	state auth.State
+	err   error
+}
 
 func (g googleIn) Status() auth.Status { return auth.Status{State: g.state} }
 
-func (g googleIn) Warmup(context.Context) (*auth.Session, error) { return nil, nil }
+func (g googleIn) Warmup(context.Context) (*auth.Session, error) { return nil, g.err }
 
 // The two ways the Google half goes wrong need different words on the page, because they need
 // different things from the user: one is "sign in again" and the other is anything but.
@@ -791,5 +795,31 @@ func TestTheBannerTellsASignedOutSessionFromACheckThatFailed(t *testing.T) {
 	server.auth = googleIn{state: auth.StateOK}
 	if healthy := get(handler, "/", cookie).Body.String(); strings.Contains(healthy, "session-banner") {
 		t.Errorf("a healthy session raised a banner; body was:\n%s", healthy)
+	}
+}
+
+func TestWarmupReportsItsResultThroughOnWarmup(t *testing.T) {
+	server, _ := testServer(t)
+	handler := server.Handler()
+	cookie := login(t, handler)
+
+	var reported []error
+	server.onWarmup = func(err error) {
+		reported = append(reported, err)
+	}
+
+	server.auth = googleIn{state: auth.StateOK}
+	if recorder := postForm(handler, "/warmup", nil, cookie); recorder.Code != http.StatusSeeOther {
+		t.Fatalf("successful POST /warmup returned %d, want 303", recorder.Code)
+	}
+
+	wantErr := errors.New("browser timed out")
+	server.auth = googleIn{state: auth.StateWarmupFailed, err: wantErr}
+	if recorder := postForm(handler, "/warmup", nil, cookie); recorder.Code != http.StatusBadGateway {
+		t.Fatalf("failed POST /warmup returned %d, want 502", recorder.Code)
+	}
+
+	if len(reported) != 2 || reported[0] != nil || !errors.Is(reported[1], wantErr) {
+		t.Errorf("OnWarmup received %v, want [nil, %v]", reported, wantErr)
 	}
 }

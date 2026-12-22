@@ -76,6 +76,7 @@ type Deps struct {
 	Runs          Runs
 	Notify        Notifier
 	HomeAssistant MQTTBridge
+	OnWarmup      func(err error)
 }
 
 type Server struct {
@@ -87,6 +88,7 @@ type Server struct {
 	sessions *sessionStore
 	guard    *loginGuard
 	notify   Notifier
+	onWarmup func(err error)
 	mqtt     MQTTBridge
 	novncDir string
 	live     *hub
@@ -125,6 +127,7 @@ func NewServer(deps Deps) *Server {
 		sessions:  newSessionStore(deps.Store, deps.Config.Web.SessionIdleTTL.Duration),
 		guard:     &loginGuard{},
 		notify:    deps.Notify,
+		onWarmup:  deps.OnWarmup,
 		mqtt:      deps.HomeAssistant,
 		novncDir:  noVNCDir(),
 		live:      newHub(),

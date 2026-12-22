@@ -414,13 +414,17 @@ func (c Config) Validate() error {
 }
 
 func (b Browser) validate() error {
-	for key, timeout := range map[string]Duration{
-		"start_timeout":   b.StartTimeout,
-		"connect_timeout": b.ConnectTimeout,
-		"warmup_timeout":  b.WarmupTimeout,
-	} {
-		if timeout.Duration < time.Second {
-			return fmt.Errorf("browser.%s must be at least 1s", key)
+	timeouts := []struct {
+		key   string
+		value Duration
+	}{
+		{"start_timeout", b.StartTimeout},
+		{"connect_timeout", b.ConnectTimeout},
+		{"warmup_timeout", b.WarmupTimeout},
+	}
+	for _, timeout := range timeouts {
+		if timeout.value.Duration < time.Second {
+			return fmt.Errorf("browser.%s must be at least 1s", timeout.key)
 		}
 	}
 	if b.WarmupTimeout.Duration <= b.StartTimeout.Duration+b.ConnectTimeout.Duration {

@@ -106,10 +106,7 @@ func queryFrom(r *http.Request) albumsQuery {
 	query := albumsQuery{
 		BundlesOpen:    r.URL.Query().Get("bundles") == openBundles,
 		FavouritesOnly: r.URL.Query().Get("favourites") == onlyFavourites,
-		GroupFollowed:  rememberedGrouping(r),
-	}
-	if followed, stated := groupingFrom(r.URL.Query().Get("group")); stated {
-		query.GroupFollowed = followed
+		GroupFollowed:  groupingFor(r),
 	}
 	if key := r.URL.Query().Get("sort"); columnFor(key) != nil {
 		query.Key = key
@@ -148,6 +145,15 @@ func groupingValue(followed bool) string {
 		return groupedFollowed
 	}
 	return ungrouped
+}
+
+// groupingFor returns the grouping the request asks for explicitly, or failing that the choice
+// the cookie remembers (defaulting to on).
+func groupingFor(r *http.Request) bool {
+	if followed, stated := groupingFrom(r.URL.Query().Get("group")); stated {
+		return followed
+	}
+	return rememberedGrouping(r)
 }
 
 // rememberedGrouping is the choice the cookie holds, or the default, which is on: with 181 albums
