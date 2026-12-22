@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.5 — 2026-12-23
 
 - **The album list has a "Backed up first" switch.** The albums being backed up used to sit above
   the rest only until you clicked a column heading, while the heading still said "Created" as if
