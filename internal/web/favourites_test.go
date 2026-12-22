@@ -159,7 +159,7 @@ func TestTheStarIsAFormAnyBrowserCanPost(t *testing.T) {
 	cookie := login(t, handler)
 
 	body := get(handler, "/albums", cookie).Body.String()
-	if !strings.Contains(body, `action="/album/zoo/favourite"`) {
+	if !strings.Contains(body, `action="/album/zoo/favourite?group=followed"`) {
 		t.Fatal("the star is not a form, so a scriptless browser cannot set one")
 	}
 	if !strings.Contains(body, `aria-pressed="false"`) {

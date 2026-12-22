@@ -58,7 +58,7 @@ func (s *Server) page(r *http.Request, title string) pageData {
 	return pageData{
 		Title:         title,
 		Authenticated: true,
-		Nav:           s.nav(r.URL.Path),
+		Nav:           s.nav(r.URL.Path, r),
 		NavSrc:        navSrc(r.URL.Path),
 		Session:       s.sessionBanner(),
 		Notice:        r.URL.Query().Get("notice"),
@@ -66,7 +66,9 @@ func (s *Server) page(r *http.Request, title string) pageData {
 	}
 }
 
-func (s *Server) nav(path string) []navItem {
+// nav lists the top bar. Its Albums item opens the list in the grouping this browser last
+// chose, so the address it lands on says what the page is showing.
+func (s *Server) nav(path string, r *http.Request) []navItem {
 	items := []navItem{
 		{Label: "Overview", Href: "/"},
 		{Label: "Albums", Href: "/albums"},
@@ -79,6 +81,9 @@ func (s *Server) nav(path string) []navItem {
 	for i, item := range items {
 		items[i].Current = item.Href == path ||
 			(item.Href != "/" && strings.HasPrefix(path, item.Href))
+		if item.Href == albumsPath {
+			items[i].Href = albumsQuery{GroupFollowed: rememberedGrouping(r)}.link()
+		}
 	}
 	return items
 }

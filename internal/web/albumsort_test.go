@@ -36,10 +36,13 @@ func TestSortingByEachColumn(t *testing.T) {
 		order albumsQuery
 		want  []string
 	}{
-		// Nobody has sorted this one, so it gets the default: the albums being backed up first,
-		// then newest created, with the album whose date has never arrived last rather than
-		// leading the list from year zero.
-		{albumsQuery{}, []string{"Beach", "alps", "Iceland", "Zoo"}},
+		// Nobody has sorted this one, so it gets the default: newest created first, with the
+		// album whose date has never arrived last rather than leading the list from year zero.
+		{albumsQuery{}, []string{"Beach", "Iceland", "alps", "Zoo"}},
+		// Grouped, the albums being backed up lead, and the column orders each group.
+		{albumsQuery{GroupFollowed: true}, []string{"Beach", "alps", "Iceland", "Zoo"}},
+		{albumsQuery{GroupFollowed: true, Key: "title"}, []string{"alps", "Beach", "Iceland", "Zoo"}},
+		{albumsQuery{GroupFollowed: true, Key: "items"}, []string{"Beach", "alps", "Zoo", "Iceland"}},
 		{albumsQuery{Key: "title"}, []string{"alps", "Beach", "Iceland", "Zoo"}},
 		{albumsQuery{Key: "title", Descending: true}, []string{"Zoo", "Iceland", "Beach", "alps"}},
 		{albumsQuery{Key: "created"}, []string{"alps", "Iceland", "Beach", "Zoo"}},
@@ -105,7 +108,7 @@ func TestAlbumsWithNoCreationDateSortLast(t *testing.T) {
 func TestAnUnknownSortColumnFallsBackToTheDefault(t *testing.T) {
 	request := httptest.NewRequest("GET", "/?sort=id;DROP+TABLE+albums&dir=desc", nil)
 
-	if order := queryFrom(request); order != (albumsQuery{}) {
+	if order := queryFrom(request); order != (albumsQuery{GroupFollowed: true}) {
 		t.Errorf("an unknown column produced %+v, want the default order", order)
 	}
 }

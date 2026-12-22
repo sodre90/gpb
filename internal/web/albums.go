@@ -30,6 +30,10 @@ type albumsView struct {
 	// for the same reason the disclosure is: sorting reloads this page.
 	FavouritesOnly bool
 	FavouritesLink string
+	// GroupFollowed and GroupLink are the "Backed up first" control, in the URL for the same
+	// reason.
+	GroupFollowed bool
+	GroupLink     string
 	// Favourites counts the starred albums whether or not the filter is on, so the control can
 	// say how many rows it would leave and a filter showing nothing can explain itself.
 	Favourites int
@@ -169,6 +173,7 @@ func (a albumRow) NothingPicked() bool {
 }
 
 func (s *Server) handleAlbums(w http.ResponseWriter, r *http.Request) {
+	s.rememberGrouping(w, r)
 	s.renderAlbums(w, r, http.StatusOK, "")
 }
 
@@ -397,6 +402,8 @@ func (s *Server) albumsView(order albumsQuery) (albumsView, error) {
 	view.BundlesLink = order.toggleBundlesLink()
 	view.FavouritesOnly = order.FavouritesOnly
 	view.FavouritesLink = order.toggleFavouritesLink()
+	view.GroupFollowed = order.GroupFollowed
+	view.GroupLink = order.toggleGroupLink()
 
 	for _, album := range albums {
 		if album.Kind == store.AlbumLibrary {

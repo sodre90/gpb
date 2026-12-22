@@ -211,7 +211,7 @@ func TestTheNavFragmentKnowsWhichPageItIsOn(t *testing.T) {
 	}
 
 	fragment := get(handler, "/live/nav?on=%2Falbums", cookie).Body.String()
-	if !strings.Contains(fragment, `<a href="/albums" aria-current="page"`) {
+	if !strings.Contains(fragment, `<a href="/albums?group=followed" aria-current="page"`) {
 		t.Errorf("the nav fragment marks a different page as current; markup was:\n%s", fragment)
 	}
 	if !strings.Contains(fragment, `data-live-src="/live/nav?on=%2Falbums"`) {
@@ -337,7 +337,7 @@ func TestTheAlbumsRegionKeepsTheSortOrderItWasRenderedIn(t *testing.T) {
 	seedAlbums(t, server, store.Album{ID: "holiday", Title: "Holiday", ItemCount: 3})
 
 	body := get(handler, "/albums?sort=items", cookie).Body.String()
-	if !strings.Contains(body, `data-live-src="/live/albums/now?sort=items"`) {
+	if !strings.Contains(body, `data-live-src="/live/albums/now?group=followed&amp;sort=items"`) {
 		t.Errorf("the albums region drops the sort order; body was:\n%s", body)
 	}
 }

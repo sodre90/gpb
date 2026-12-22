@@ -354,7 +354,7 @@ func TestFollowedAlbumsSortToTheTop(t *testing.T) {
 		t.Fatalf("following an album: %v", err)
 	}
 
-	view, err := server.albumsView(albumsQuery{})
+	view, err := server.albumsView(albumsQuery{GroupFollowed: true})
 	if err != nil {
 		t.Fatalf("building the view: %v", err)
 	}

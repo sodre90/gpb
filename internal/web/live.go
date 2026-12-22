@@ -322,7 +322,7 @@ func (s *Server) handleLiveNav(w http.ResponseWriter, r *http.Request) {
 	on := r.URL.Query().Get("on")
 	writeFragment(w, layoutHost, "navbar", pageData{
 		Authenticated: true,
-		Nav:           s.nav(on),
+		Nav:           s.nav(on, r),
 		NavSrc:        navSrc(on),
 	})
 }
