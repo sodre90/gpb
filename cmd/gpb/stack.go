@@ -47,7 +47,7 @@ func openSyncStack(ctx context.Context, cfg config.Config, options syncer.Option
 		return nil, err
 	}
 
-	engine, err := engine.Connect(ctx, auth.NewManager(cfg.ProfileDir()), db, options)
+	engine, err := engine.Connect(ctx, auth.NewManager(cfg.ProfileDir(), cfg.Browser), db, options)
 	if err != nil {
 		db.Close()
 		return nil, err

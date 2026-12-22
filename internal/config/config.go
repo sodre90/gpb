@@ -29,6 +29,7 @@ type Config struct {
 	PhotosDir string   `toml:"photos_dir"`
 	Web       Web      `toml:"web"`
 	Schedule  Schedule `toml:"schedule"`
+	Browser   Browser  `toml:"browser"`
 	Limits    Limits   `toml:"limits"`
 	Thumbs    Thumbs   `toml:"thumbs"`
 	Places    Places   `toml:"places"`
@@ -99,6 +100,24 @@ func (t TLS) Validate() error {
 type Schedule struct {
 	SyncAt            string   `toml:"sync_at"`
 	KeepaliveInterval Duration `toml:"keepalive_interval"`
+	// WarmupRetries is how soon a warmup that could not be made is tried again, in order, before
+	// the daemon falls back to keepalive_interval. An empty list means only the keepalive tries
+	// again.
+	WarmupRetries []Duration `toml:"warmup_retries"`
+}
+
+// Browser is how long the warmup's Chrome is given. chromedp gives Chrome 20s to print its
+// DevTools address and 10s more to answer on it, which a cold start on a NAS does not always
+// make. Measured 2026-12-22 on the home server: both daemon starts that day failed their first
+// warmup on one limit or the other, as did the 01:30 runs of 1 November, 1 December and
+// 19 December. Each time that day, the same check made again by hand went through.
+type Browser struct {
+	// StartTimeout is how long Chrome has to print its DevTools address; chromedp's default is 20s.
+	StartTimeout Duration `toml:"start_timeout"`
+	// ConnectTimeout is how long it then has to answer on that address; chromedp's default is 10s.
+	ConnectTimeout Duration `toml:"connect_timeout"`
+	// WarmupTimeout is one whole attempt, page load included.
+	WarmupTimeout Duration `toml:"warmup_timeout"`
 }
 
 type Limits struct {
@@ -294,6 +313,12 @@ func Defaults() Config {
 		Schedule: Schedule{
 			SyncAt:            "03:30",
 			KeepaliveInterval: Duration{12 * time.Hour},
+			WarmupRetries:     []Duration{{5 * time.Minute}, {15 * time.Minute}, {time.Hour}},
+		},
+		Browser: Browser{
+			StartTimeout:   Duration{time.Minute},
+			ConnectTimeout: Duration{30 * time.Second},
+			WarmupTimeout:  Duration{2 * time.Minute},
 		},
 		Limits: Limits{
 			DownloadWorkers:   3,
@@ -379,6 +404,27 @@ func (c Config) Validate() error {
 	}
 	if c.Schedule.KeepaliveInterval.Duration < time.Minute {
 		return fmt.Errorf("schedule.keepalive_interval must be at least 1m")
+	}
+	for _, wait := range c.Schedule.WarmupRetries {
+		if wait.Duration < time.Minute {
+			return fmt.Errorf("schedule.warmup_retries entries must each be at least 1m")
+		}
+	}
+	return c.Browser.validate()
+}
+
+func (b Browser) validate() error {
+	for key, timeout := range map[string]Duration{
+		"start_timeout":   b.StartTimeout,
+		"connect_timeout": b.ConnectTimeout,
+		"warmup_timeout":  b.WarmupTimeout,
+	} {
+		if timeout.Duration < time.Second {
+			return fmt.Errorf("browser.%s must be at least 1s", key)
+		}
+	}
+	if b.WarmupTimeout.Duration <= b.StartTimeout.Duration+b.ConnectTimeout.Duration {
+		return fmt.Errorf("browser.warmup_timeout must be longer than browser.start_timeout and browser.connect_timeout together")
 	}
 	return nil
 }

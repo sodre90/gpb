@@ -8,11 +8,12 @@ import (
 )
 
 // Commands is what Home Assistant is allowed to ask for. It is deliberately the same handful of
-// things the web UI's own buttons do, and they go through the same runner and store underneath,
-// so the one-run-at-a-time rule holds however the ask arrived.
+// things the web UI's own buttons do, and they go through the same runner, store and warmup
+// underneath, so the one-run-at-a-time rule holds however the ask arrived.
 type Commands interface {
 	StartSync(reason string) error
 	RefreshAlbums(reason string) error
+	CheckSession(reason string) error
 	SetLibraryMode(mode string) error
 	SetAlbumMode(albumID, mode string) error
 }
@@ -31,6 +32,8 @@ var buttons = []button{
 		do: func(c Commands) error { return c.StartSync(askedFromHomeAssistant) }},
 	{id: "refresh_albums", name: "Refresh album list", icon: "mdi:refresh",
 		do: func(c Commands) error { return c.RefreshAlbums(askedFromHomeAssistant) }},
+	{id: "check_session", name: "Check Google session", icon: "mdi:account-check",
+		do: func(c Commands) error { return c.CheckSession(askedFromHomeAssistant) }},
 }
 
 // libraryChoices are the words the web UI uses for the same setting, so the two do not appear to

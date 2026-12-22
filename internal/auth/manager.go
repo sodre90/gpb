@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"gpb/internal/config"
+
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/storage"
@@ -21,7 +23,6 @@ import (
 
 const (
 	photosURL        = "https://photos.google.com/"
-	warmupTimeout    = 90 * time.Second
 	tokenWaitTimeout = 20 * time.Second
 
 	browserCloseTimeout = 10 * time.Second
@@ -79,10 +80,11 @@ type Manager struct {
 	lastSuccess time.Time
 	lastError   string
 	noSandbox   bool
+	timeouts    config.Browser
 }
 
-func NewManager(profileDir string) *Manager {
-	return &Manager{profileDir: profileDir, display: detectDisplayMode(), state: StateUnknown}
+func NewManager(profileDir string, timeouts config.Browser) *Manager {
+	return &Manager{profileDir: profileDir, timeouts: timeouts, display: detectDisplayMode(), state: StateUnknown}
 }
 
 // AcquireProfile claims exclusive use of the Chrome user data directory — both within this
@@ -217,8 +219,8 @@ func (m *Manager) runWarmup(ctx context.Context) (*Session, error) {
 
 	// A warmup the caller abandoned — shutdown, or a sync run cancelled from the UI — is no
 	// evidence about the session. Recording it would blame Google for our own cancellation,
-	// flip the health state and page the user on the way out the door. The inner
-	// warmupTimeout is deliberately not covered: that one is a genuine hang.
+	// flip the health state and page the user on the way out the door. The per-attempt
+	// warmup timeout is deliberately not covered: that one is a genuine hang.
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -228,7 +230,7 @@ func (m *Manager) runWarmup(ctx context.Context) (*Session, error) {
 }
 
 func (m *Manager) attemptWarmup(ctx context.Context, noSandbox bool) (*Session, error) {
-	ctx, cancel := context.WithTimeout(ctx, warmupTimeout)
+	ctx, cancel := context.WithTimeout(ctx, m.timeouts.WarmupTimeout.Duration)
 	defer cancel()
 
 	display, stopDisplay, err := m.displayForWarmup()
@@ -237,10 +239,11 @@ func (m *Manager) attemptWarmup(ctx context.Context, noSandbox bool) (*Session, 
 	}
 	defer stopDisplay()
 
-	allocatorCtx, cancelAllocator := chromedp.NewExecAllocator(ctx, browserOptions(m.profileDir, display, noSandbox)...)
+	allocatorCtx, cancelAllocator := chromedp.NewExecAllocator(ctx, browserOptions(m.profileDir, display, noSandbox, m.timeouts.StartTimeout.Duration)...)
 	defer cancelAllocator()
 
-	browserCtx, cancelBrowser := chromedp.NewContext(allocatorCtx)
+	browserCtx, cancelBrowser := chromedp.NewContext(allocatorCtx,
+		chromedp.WithBrowserOption(chromedp.WithDialTimeout(m.timeouts.ConnectTimeout.Duration)))
 	defer cancelBrowser()
 	defer closeBrowserCleanly(browserCtx)
 
@@ -503,7 +506,7 @@ func (m *Manager) setNoSandbox() {
 //
 // What remains mirrors the browser the user signs in with, flag for flag, so the two are one
 // browser as far as Google can tell. The allocator adds --remote-debugging-port itself.
-func browserOptions(profileDir, display string, noSandbox bool) []chromedp.ExecAllocatorOption {
+func browserOptions(profileDir, display string, noSandbox bool, startTimeout time.Duration) []chromedp.ExecAllocatorOption {
 	options := []chromedp.ExecAllocatorOption{
 		chromedp.UserDataDir(profileDir),
 		chromedp.Flag("password-store", "basic"),
@@ -511,6 +514,7 @@ func browserOptions(profileDir, display string, noSandbox bool) []chromedp.ExecA
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		chromedp.Flag("no-first-run", true),
 		chromedp.Flag("no-default-browser-check", true),
+		chromedp.WSURLReadTimeout(startTimeout),
 	}
 
 	if display == "" {

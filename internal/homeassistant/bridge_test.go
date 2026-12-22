@@ -142,6 +142,7 @@ func (s *fixedSource) set(state State) {
 type recordedCommands struct {
 	syncs      []string
 	refreshes  []string
+	checks     []string
 	library    []string
 	albumModes map[string]string
 	refuse     error
@@ -154,6 +155,11 @@ func (c *recordedCommands) StartSync(reason string) error {
 
 func (c *recordedCommands) RefreshAlbums(reason string) error {
 	c.refreshes = append(c.refreshes, reason)
+	return c.refuse
+}
+
+func (c *recordedCommands) CheckSession(reason string) error {
+	c.checks = append(c.checks, reason)
 	return c.refuse
 }
 

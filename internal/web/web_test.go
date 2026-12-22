@@ -57,7 +57,7 @@ func testServer(t *testing.T) (*Server, *recordedNotifications) {
 	}
 	t.Cleanup(func() { db.Close() })
 
-	manager := auth.NewManager(t.TempDir())
+	manager := auth.NewManager(t.TempDir(), config.Defaults().Browser)
 	notifications := &recordedNotifications{}
 
 	server := NewServer(Deps{

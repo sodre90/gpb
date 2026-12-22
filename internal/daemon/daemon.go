@@ -18,10 +18,6 @@ import (
 	"gpb/internal/web"
 )
 
-// postReauthWarmupTimeout is generous: this warmup follows a fresh interactive login, and
-// a first page load on a cold profile is the slowest one the daemon ever does.
-const postReauthWarmupTimeout = 3 * time.Minute
-
 // scheduleInterval is how often the daemon asks whether a backup is owed. The question costs one
 // indexed row and a look at the clock, and asking it often is what lets a daemon that was
 // restarted — or was simply down when the hour came round — pick the schedule up promptly
@@ -56,7 +52,7 @@ func New(cfg config.Config) (*Daemon, error) {
 		return nil, err
 	}
 
-	manager := auth.NewManager(cfg.ProfileDir())
+	manager := auth.NewManager(cfg.ProfileDir(), cfg.Browser)
 	reauth := auth.NewReauthStack(manager, cfg.ProfileDir())
 
 	daemon := &Daemon{
@@ -189,16 +185,23 @@ func (d *Daemon) scheduledTimeOfDay() (time.Time, error) {
 
 func (d *Daemon) keepalive(ctx context.Context) {
 	d.warmupOnce(ctx, "startup")
+	clock := keepaliveClock{
+		interval:   d.cfg.Schedule.KeepaliveInterval.Duration,
+		retryWaits: retryWaitsFrom(d.cfg.Schedule.WarmupRetries),
+		lastAsked:  time.Now(),
+	}
 
-	ticker := time.NewTicker(d.cfg.Schedule.KeepaliveInterval.Duration)
+	ticker := time.NewTicker(scheduleInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			d.warmupOnce(ctx, "keepalive")
+		case now := <-ticker.C:
+			if trigger, due := clock.due(now, d.auth.Status()); due {
+				d.warmupOnce(ctx, trigger)
+			}
 		}
 	}
 }
@@ -212,7 +215,7 @@ func (d *Daemon) warmupOnce(ctx context.Context, trigger string) {
 func (d *Daemon) reportWarmup(trigger string, err error) {
 	switch {
 	case errors.Is(err, auth.ErrProfileBusy):
-		log.Printf("daemon: %s warmup skipped, a browser login holds the profile", trigger)
+		log.Printf("daemon: %s warmup skipped, a browser login or another check holds the profile", trigger)
 		return
 	case err != nil:
 		log.Printf("daemon: %s warmup failed: %v", trigger, err)
@@ -263,7 +266,7 @@ func (d *Daemon) reauthLink() string {
 func (d *Daemon) verifyAfterReauth(reason string) {
 	log.Printf("daemon: post-reauth warmup starting (%s)", reason)
 
-	ctx, cancel := context.WithTimeout(context.Background(), postReauthWarmupTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), d.backgroundCheckTimeout())
 	d.auth.WarmupInBackground(ctx, func(_ *auth.Session, err error) {
 		defer cancel()
 		d.reportWarmup("post-reauth", err)

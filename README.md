@@ -86,9 +86,10 @@ still failing when it ran out of work it could do.
 ![The settings page, with the broker's connection state under the Home Assistant fields](docs/settings.png)
 
 Name a broker and the daemon publishes what the backup is doing using Home Assistant's own MQTT
-Discovery, so nothing has to be written in YAML at the other end: twelve sensors, two buttons
-(back up now, refresh albums) and a library selector arrive as one device. A button pressed on a
-dashboard goes through the same runner as the button on the page, and is refused by the same
+Discovery, so nothing has to be written in YAML at the other end: twelve sensors, three buttons
+(back up now, refresh albums, check the Google session) and a library selector arrive as one
+device. A button pressed on a dashboard goes through the same runner as the button on the page,
+and is refused by the same
 one-run-at-a-time rule.
 
 The broker is dialled again the moment you save, and the connection line above says how that
@@ -206,8 +207,8 @@ Requires Go 1.26.12 or later.
 One file, `$GPB_DATA_DIR/config.toml`, written with defaults on first run. Everything has a
 default except the web password, so a fresh install needs `gpb passwd` and nothing else. The
 backup time, the broker settings and the password are re-read from the file as they are used, so
-editing those on the settings page takes effect straight away; the keepalive interval, the limits,
-the thumbnail cache and the notify hook are read when the daemon starts. `GPB_DATA_DIR`, `GPB_PHOTOS_DIR`,
+editing those on the settings page takes effect straight away; the keepalive interval, the warmup retries and
+browser timeouts, the limits, the thumbnail cache and the notify hook are read when the daemon starts. `GPB_DATA_DIR`, `GPB_PHOTOS_DIR`,
 `GPB_CHROME_PATH`, `GPB_NOVNC_DIR` and `TZ` are the only environment overrides. One further variable is
 read but is hardly yours to set: `container`, which Podman sets itself and the compose file sets for
 Docker, and which is how the settings page knows a Restart would be followed by a start.

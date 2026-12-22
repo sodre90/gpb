@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -366,5 +367,87 @@ func TestTheEncryptionModeSurvivesTheRoundTrip(t *testing.T) {
 	}
 	if reloaded.Web.TLS.Scheme() != "https" {
 		t.Errorf("the scheme came back as %q, want https", reloaded.Web.TLS.Scheme())
+	}
+}
+
+func loadFrom(t *testing.T, contents string) (Config, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(Path(dir), []byte(contents), 0o600); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	return Load(dir)
+}
+
+// Load decodes over the defaults, and a decoder that merged slices would leave the third of the
+// default waits behind a list that asked for one.
+func TestAListOfRetriesReplacesTheDefaultOnesRatherThanMergingWithThem(t *testing.T) {
+	cfg, err := loadFrom(t, "[schedule]\nwarmup_retries = [\"2m\"]\n")
+	if err != nil {
+		t.Fatalf("loading: %v", err)
+	}
+	if want := []Duration{{2 * time.Minute}}; !slices.Equal(cfg.Schedule.WarmupRetries, want) {
+		t.Errorf("warmup_retries = %v, want %v", cfg.Schedule.WarmupRetries, want)
+	}
+}
+
+func TestAnEmptyListOfRetriesStaysEmpty(t *testing.T) {
+	cfg, err := loadFrom(t, "[schedule]\nwarmup_retries = []\n")
+	if err != nil {
+		t.Fatalf("loading: %v", err)
+	}
+	if len(cfg.Schedule.WarmupRetries) != 0 {
+		t.Errorf("warmup_retries = %v, want none", cfg.Schedule.WarmupRetries)
+	}
+}
+
+func TestAConfigWithoutTheBrowserSettingsKeepsTheirDefaults(t *testing.T) {
+	cfg, err := loadFrom(t, "photos_dir = \"/photos\"\n")
+	if err != nil {
+		t.Fatalf("loading: %v", err)
+	}
+	if cfg.Browser != Defaults().Browser || !slices.Equal(cfg.Schedule.WarmupRetries, Defaults().Schedule.WarmupRetries) {
+		t.Errorf("an older config lost the warmup defaults: %+v, %v", cfg.Browser, cfg.Schedule.WarmupRetries)
+	}
+}
+
+func TestTheWarmupSettingsAreWrittenOutAndSurviveTheRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Load(dir); err != nil {
+		t.Fatalf("first load: %v", err)
+	}
+	written, err := os.ReadFile(Path(dir))
+	if err != nil {
+		t.Fatalf("reading config: %v", err)
+	}
+	for _, key := range []string{"warmup_retries", "[browser]", "start_timeout", "connect_timeout", "warmup_timeout"} {
+		if !strings.Contains(string(written), key) {
+			t.Errorf("the saved config has no %s", key)
+		}
+	}
+
+	reloaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.Browser != Defaults().Browser || !slices.Equal(reloaded.Schedule.WarmupRetries, Defaults().Schedule.WarmupRetries) {
+		t.Errorf("the warmup settings changed in the round trip: %+v, %v", reloaded.Browser, reloaded.Schedule.WarmupRetries)
+	}
+}
+
+func TestValidateRejectsUnusableWarmupSettings(t *testing.T) {
+	cases := map[string]func(*Config){
+		"a sub-minute retry":              func(c *Config) { c.Schedule.WarmupRetries = []Duration{{30 * time.Second}} },
+		"a sub-second start timeout":      func(c *Config) { c.Browser.StartTimeout = Duration{} },
+		"a sub-second connect timeout":    func(c *Config) { c.Browser.ConnectTimeout = Duration{time.Millisecond} },
+		"a sub-second warmup timeout":     func(c *Config) { c.Browser.WarmupTimeout = Duration{} },
+		"a warmup shorter than its parts": func(c *Config) { c.Browser.WarmupTimeout = Duration{90 * time.Second} },
+	}
+	for name, change := range cases {
+		cfg := Defaults()
+		change(&cfg)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }

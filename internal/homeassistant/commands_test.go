@@ -36,6 +36,25 @@ func TestPressingRefreshRereadsTheAlbumList(t *testing.T) {
 	}
 }
 
+func TestPressingCheckSessionAsksForAWarmup(t *testing.T) {
+	bridge, broker, _, commands := testBridge(t)
+	bridge.announce()
+
+	broker.deliver(t, "gpb/command/check_session", "PRESS")
+
+	if len(commands.checks) != 1 {
+		t.Fatalf("the button asked for %d session checks, want 1", len(commands.checks))
+	}
+	if commands.checks[0] != askedFromHomeAssistant {
+		t.Errorf("the check was asked for because %q, which will not read well in the log",
+			commands.checks[0])
+	}
+	if len(commands.syncs)+len(commands.refreshes) != 0 {
+		t.Errorf("pressing one button also started %d runs and %d album refreshes",
+			len(commands.syncs), len(commands.refreshes))
+	}
+}
+
 // The selector offers the words the web UI uses; the store has its own. A mapping that let the
 // display words through would set the library to a mode that means nothing.
 func TestTheLibrarySelectorSpeaksTheStoresWords(t *testing.T) {
