@@ -4,8 +4,8 @@ go 1.26.12
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/chromedp/cdproto v0.0.0-20260804232424-e85f50dbfd32
-	github.com/chromedp/chromedp v0.16.0
+	github.com/chromedp/cdproto v0.162.3
+	github.com/chromedp/chromedp v0.24.8
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/gobwas/ws v1.6.1
 	golang.org/x/crypto v0.62.0
@@ -15,7 +15,6 @@ require (
 )
 
 require (
-	github.com/chromedp/sysutil v1.1.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260623181947-01eb4420fa68 // indirect
 	github.com/gobwas/httphead v0.1.0 // indirect
