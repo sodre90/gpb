@@ -1,0 +1,39 @@
+# Weekly update PRs. The CI workflow builds and tests each one, but only a real sync run can
+# tell whether a change to the Chrome driver still talks to Google Photos, so chromedp and
+# cdproto arrive in a PR of their own rather than in the grouped one.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      chrome-driver:
+        patterns:
+          - github.com/chromedp/*
+      go-modules:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - github.com/chromedp/*
+        update-types:
+          - minor
+          - patch
+
+  # Only patch releases of the builder image. The go directive in go.mod is the floor
+  # (DESIGN.md §15) and the builder is pinned to the same release, but Dependabot does not
+  # keep the two in step, so a PR that moves one should move the other.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: golang
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

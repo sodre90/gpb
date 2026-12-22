@@ -1424,7 +1424,7 @@ no hidden form fields — and all mutating endpoints are POST, never GET. Turnin
 browser's own definition and `Sec-Fetch-Site` starts arriving. A second reason it is worth
 turning on, and one nobody would think to look for.
 
-**Build requires the toolchain `go.mod` asks for — currently Go 1.26.10 — and never one below
+**Build requires the toolchain `go.mod` asks for — currently Go 1.26.12 — and never one below
 1.25.1.** Go 1.25.0 shipped `CrossOriginProtection` with a bypass-pattern flaw
 (CVE-2025-47910) that let some cross-origin POSTs through; 1.25.1 tightened it to exact
 matches. The version lives in `go.mod`, with the builder image pinned to the same patch
@@ -1435,6 +1435,12 @@ It was raised from 1.26.4 to 1.26.6 on 2026-09-22 for eight of them, among them 
 escape through a symlink and a trailing slash, in a call that `openInPool` reaches. It was
 raised again to 1.26.10 on 2026-11-03 for fourteen, eight of them in `net/http` and one a
 `crypto/x509` distrust of compromised intermediate certificates that only 1.26.10 carries.
+It went to 1.26.12 on 2026-12-22 for the `net/http` security fixes in 1.26.11 and 1.26.12 and
+the `mime` one in 1.26.12. gpb serves its pages and talks to Google over `net/http`, and parses
+Google's `Content-Disposition` header with `mime`. Whether its own code reaches those exact
+fixes was not measured, because `govulncheck` was not run for that change. Since then CI runs
+`govulncheck` on every pull request and every push to main, so a reachable standard-library
+vulnerability, the next reason to raise the floor, shows up as a failed check.
 
 ### Login rate limiting
 
