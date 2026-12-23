@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.6.0 — 2026-12-23
+
+- **There is an encrypted vault for what should not lie on a disk in the clear.** Photos, videos
+  and any other file can be sealed behind a passphrase of its own, separate from the one for these
+  pages. Files can be added while the vault is locked, and nothing can read them back until you
+  unlock it, the daemon included. A recovery key is shown once when the vault is made: keep it,
+  because without it and without the passphrase nobody can open the vault, gpb's author included.
+  Setting up, opening and uploading need HTTPS, which the settings page can turn on. The encryption
+  is a hybrid that is meant to hold against a quantum computer too; DESIGN.md §21 says how it is
+  built and what it does not protect against.
+- **A backed-up photo can be moved into the vault.** gpb checks the sealed copy against the
+  original before it removes any plain one, and later backups leave that photo alone. It never
+  deletes anything from Google Photos, so the original is still there until you delete it yourself.
+- **Albums can live only on your server.** A local album takes uploads from the browser or the app,
+  never goes to Google, and sits in `albums/` beside the others. Any album can be downloaded as one
+  zip file.
+- **There is an Android app**, attached to this release as `gpb-0.6.0.apk`. It browses the library,
+  answers the review queue, uploads to local albums and the vault, takes files from Android's share
+  sheet, and saves photos or whole albums to the phone. It needs Android 8 or later. It asks you to
+  confirm the fingerprint of a certificate gpb made for itself, once, and refuses any other after
+  that.
+- **The pages were redrawn, with a phone in mind first.** On a small screen the navigation is a bar
+  along the bottom, tables fold into cards, and the photo viewer follows swipes and pinches. The
+  album list can be narrowed to the albums being backed up, or to the local ones.
+- **The app talks to a JSON API under `/api/v1/`**, signed in to with the web password, for anybody
+  who would rather write their own.
+
 ## 0.5.5 — 2026-12-23
 
 - **The album list has a "Backed up first" switch.** The albums being backed up used to sit above
