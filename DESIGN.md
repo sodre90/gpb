@@ -2007,11 +2007,36 @@ committing to `pool/`.
   locked; an attacker who compromises `/data/profile` can test Google `media_key`s against it.
   (4) `gpb` never deletes from Google Photos, so moving a photo from the library removes only
   local plaintext — the upstream copy remains in Google Photos until deleted there.
-- **Mobile-first web UI.** Across all pages (not just `/vault`), navigation switches to a
-  horizontally scrollable 44px touch strip on narrow viewports, album/bundle/run tables stack
+- **Mobile-first web UI.** Across all pages (not just `/vault`), navigation switches to a tab bar
+  along the bottom on narrow viewports, album/bundle/run tables stack
   cleanly without horizontal overflow at 360px/430px/768px (verified in headless Chrome by
   `TestMobileNoHorizontalOverflow`), inputs step up to `1rem` on mobile/coarse pointers to
   prevent iOS focus zoom, `.grid-expand` stays visible on touch devices, picking grids offer a
   touch **Range select** toggle alongside Shift-click, both lightbox viewers support swipe,
   pinch-to-zoom, double-tap zoom, and `playsInline` video, and `/reauth` provides a mobile
   full-screen toggle for the noVNC frame.
+
+## 22. Local albums, the API and the Android app (added 2026-12-23)
+
+**A local album is an album row of kind `local`**, and its uploads are `media_items` rows whose key
+starts with `local:`. That is what lets the grid, the viewer, `verify` and the `albums/` symlinks
+treat them like anything else. It also means every query about the *Google* backup has to leave them
+out: `inTheSyncSet`, the backup summary, the review queue and the listing's search for deletions
+each say `kind != 'local'`, because a run that took a local photo for one Google had lost would
+write it off.
+
+**`/api/v1/` is the pages' own handlers' data as JSON**, not a second way in. It takes the same
+sessions, as a bearer token or the cookie, the same password with the same lockout, and the same
+transport rule for the vault.
+
+**The app pins, because a home server has nobody to vouch for it.** With a certificate gpb made for
+itself there is no authority to ask, so the app shows the fingerprint before it sends the password,
+and after that accepts that one certificate for that host and no other. Its session token is kept
+encrypted under a key in Android's own key store. Vault thumbnails are kept in memory only, and the
+vault locks when the app leaves the screen.
+
+**The released app is signed with one key that is not in this repository.** Android installs an
+update only over a copy signed with the same key, so losing it would leave everybody who has the app
+uninstalling it to get the next version. `scripts/release.sh` compares the certificate of what it
+built with the one written down in it before it publishes anything. A clone without the key still
+builds; its release APK is simply unsigned.

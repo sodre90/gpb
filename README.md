@@ -28,16 +28,11 @@ tour.
   no longer enough, letting you sign in through an embedded browser from your phone without
   touching the server.
 - **Reports to Home Assistant** over MQTT, building its own entities through MQTT Discovery.
-- **Holds an encrypted personal vault** behind a separate passphrase, using Go's post-quantum
-  hybrid KEM (`MLKEM1024-P384` HPKE) with Argon2id and chunked `XChaCha20-Poly1305`. Supports
-  encrypted vault albums, sealing files even while locked, RAM-only decryption over HTTPS (or
-  direct localhost), offline recovery keys, and the standalone `gpb vault` CLI.
-- **Supports local-only albums** (outside Google Photos) with direct upload, EXIF GPS place
-  search, SHA-256 verification, `/photos/albums/` symlinks, and streaming ZIP downloads.
-- **Ships as a modern mobile-first PWA and a native Android app** ([android/](android/README.md)),
-  with a fixed 5-tab mobile bar, visual album cover cards, touch swipe/pinch viewers,
-  TOFU self-signed TLS certificate pinning, MediaStore photo & whole-album phone downloads,
-  and Android Share Sheet uploads.
+- **Holds an encrypted vault** behind a passphrase of its own, for photographs and files that
+  should not lie on the disk in the clear. Files can be sealed into it while it is locked.
+- **Keeps local albums** that Google never sees: upload to them from the browser or the phone, and
+  find them in `albums/` beside the rest. Any album downloads as one zip file.
+- **Comes with an [Android app](#the-android-app)**, and with pages that work on a phone without it.
 
 ## Choosing what to back up
 
@@ -119,6 +114,23 @@ Home Assistant MQTT.
   RAM per web session, auto-lock after 15 minutes of inactivity (configurable in Settings),
   and are wiped on logout, restart or daemon exit. Failed attempts persist on disk so a
   container restart cannot bypass lockout.
+
+## The Android app
+
+Every [release](https://github.com/sodre90/gpb/releases/latest) from 0.6.0 on carries the app as
+`gpb-<version>.apk`. Download it on the phone, open it, and let Android install an app from your
+browser when it asks. It is not in the Play Store, so it does not update itself: install the next
+release's file over it. It needs Android 8 or later.
+
+Sign in with the address you use for the web pages and the same password. If gpb made its own
+certificate, the app shows that certificate's fingerprint before it sends the password. Compare it
+with what the server says, once, and the app refuses any other certificate from then on:
+
+```bash
+openssl x509 -in <data>/tls/self-signed.pem -noout -fingerprint -sha256
+```
+
+[android/README.md](android/README.md) has what it stores, what it does not, and how to build it.
 
 ## Settings, and Home Assistant
 

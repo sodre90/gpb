@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!-- Scaled to fit cleanly inside the 72dp adaptive icon safe zone -->
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.68"
+        android:scaleY="0.68">
+        <!-- Shield emblem matching internal/web/static/icon.svg -->
+        <path
+            android:fillAlpha="0.12"
+            android:fillColor="#FFFFFF"
+            android:pathData="M256,88l136,52v106c0,92 -58,158 -136,184 -78,-26 -136,-92 -136,-184V140l136,-52z"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineJoin="round"
+            android:strokeWidth="26" />
+        <!-- Camera body -->
+        <path
+            android:fillAlpha="0.16"
+            android:fillColor="#FFFFFF"
+            android:pathData="M198,206L314,206A22,22 0 0,1 336,228L336,298A22,22 0 0,1 314,320L198,320A22,22 0 0,1 176,298L176,228A22,22 0 0,1 198,206z"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="22" />
+        <!-- Viewfinder bump -->
+        <path
+            android:pathData="M214,206l16,-26h52l16,26"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineJoin="round"
+            android:strokeWidth="20" />
+        <!-- Camera lens -->
+        <path
+            android:fillAlpha="0.45"
+            android:fillColor="#2563EB"
+            android:pathData="M256,231A32,32 0 1,1 255.99,231z"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="20" />
+        <!-- Flash dot -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M304,228A8,8 0 1,1 303.99,228z" />
+    </group>
+</vector>

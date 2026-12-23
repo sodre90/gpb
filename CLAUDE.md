@@ -13,8 +13,9 @@ is written down there with the measurement that produced it.
 
 ```bash
 go build ./...
-go test ./...              # 540 tests across 15 packages
+go test ./...              # 642 tests across 16 packages
 cd spike && go test ./...  # the Phase 0 protocol spike, a separate module
+cd android && ./gradlew testDebugUnitTest assembleDebug  # the Android app; JDK 21 and the SDK
 ```
 
 Two suites are skipped by default because they want a real Chrome:
@@ -53,9 +54,10 @@ internal/places/         a place name to a box on the map, via a Nominatim serve
 internal/web/            every page, its templates and its stylesheet
 internal/homeassistant/  the MQTT bridge and its discovery messages
 internal/daemon/         scheduler, keepalive, notify hook, wiring
+android/                 the Android app, a client of /api/v1/ released with the server
 deploy/                  the two installation guides, the Quadlet unit, the image's entrypoint
 design/                  the web design brief, and static previews of every page
-scripts/release.sh       cutting a release: checks, version bump, tag, GitHub Release, amd64 image
+scripts/release.sh       cutting a release: checks, version bump, tag, GitHub Release, signed APK, amd64 image
 spike/                   Phase 0 throwaway protocol spike (separate Go module)
 ```
 

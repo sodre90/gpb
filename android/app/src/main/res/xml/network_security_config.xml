@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        System CAs are trusted by default for HTTPS. Self-signed LAN gpb certificates are NOT
+        blindly trusted here; OkHttp uses TofuTrustManager for explicit per-host SHA-256 pinning.
+        Cleartext HTTP is permitted only so local loopback/LAN dev setups without TLS can sign in
+        to non-vault endpoints; the server still refuses vault access over plain remote HTTP.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
