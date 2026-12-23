@@ -145,7 +145,7 @@ func Verify(ctx context.Context, db *store.Store, repair bool) (Verification, er
 func requeueFaulty(db *store.Store, problems []Problem) (int, error) {
 	requeued := 0
 	for _, problem := range problems {
-		if problem.Fault == FaultUnreadable {
+		if problem.Fault == FaultUnreadable || store.IsLocalKey(problem.Item.MediaKey) {
 			continue
 		}
 		if err := db.SetItemState(problem.Item.MediaKey, store.StateDiscovered); err != nil {

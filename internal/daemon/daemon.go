@@ -97,6 +97,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	defer d.store.Close()
 	defer d.runner.Stop()
+	defer d.web.LockAllVaults()
 
 	go d.keepalive(ctx)
 	go d.backUpOnSchedule(ctx)

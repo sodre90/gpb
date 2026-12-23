@@ -1,6 +1,7 @@
 .git
 .gitignore
 spike
+android
 deploy/*
 !deploy/entrypoint.sh
 DESIGN.md

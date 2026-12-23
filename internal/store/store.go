@@ -51,6 +51,7 @@ func dsn(path string) string {
 	pragmas := []string{
 		"_pragma=journal_mode(WAL)",
 		"_pragma=foreign_keys(1)",
+		"_pragma=secure_delete(1)",
 		"_pragma=busy_timeout(" + strconv.Itoa(int(busyTimeout.Milliseconds())) + ")",
 	}
 	return path + "?" + strings.Join(pragmas, "&")
@@ -58,6 +59,13 @@ func dsn(path string) string {
 
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+// ScrubWAL truncates the SQLite WAL file after deletions so removed filenames,
+// timestamps, and coordinates do not linger in WAL frames.
+func (s *Store) ScrubWAL() error {
+	_, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	return err
 }
 
 // migrate applies every embedded migration whose number exceeds PRAGMA user_version, in

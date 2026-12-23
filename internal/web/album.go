@@ -36,6 +36,7 @@ type albumView struct {
 	Total         int
 	UpstreamTotal int
 	Kind          store.AlbumKind
+	IsLocal       bool
 	Owner         string
 	OwnedByMe     bool
 	Picked        int
@@ -48,6 +49,7 @@ type albumView struct {
 	Activity      string
 	Running       bool
 	Timeline      timeline
+	VaultReady    bool
 }
 
 type itemCell struct {
@@ -90,6 +92,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := s.page(r, view.DisplayTitle())
+	view.VaultReady = s.vaultReadyForRequest(r)
 	data.Data = view
 	render(w, http.StatusOK, "album", data)
 }
@@ -121,7 +124,8 @@ func (s *Server) listOnFirstView(view albumView) bool {
 // not an optimisation: without it every album the user clicked through would launch a warmup
 // that was always going to fail, and none of the grids would fill anyway.
 func shouldListOnFirstView(view albumView, state auth.State) bool {
-	return view.Total == 0 &&
+	return view.Kind != store.AlbumLocal &&
+		view.Total == 0 &&
 		view.UpstreamTotal > 0 &&
 		!view.Running &&
 		state != auth.StateAuthRequired
@@ -164,10 +168,11 @@ func (s *Server) albumView(albumID string, page int) (albumView, error) {
 	view := albumView{
 		ID: album.ID, Title: album.Title, Mode: album.SyncMode,
 		Total: total, UpstreamTotal: album.ItemCount, Kind: album.Kind,
-		Owner: album.OwnerName, OwnedByMe: album.OwnerIsAccount,
+		IsLocal: album.Kind == store.AlbumLocal,
+		Owner:   album.OwnerName, OwnedByMe: album.OwnerIsAccount,
 		Picked: len(picked), BackedUp: stats.Done, Page: page, Pages: pages,
 		PrevPage: page - 1, NextPage: page + 1,
-		Picking:  album.SyncMode == store.SyncPicked,
+		Picking:  album.SyncMode == store.SyncPicked && album.Kind != store.AlbumLocal,
 		Activity: s.runs.Activity(),
 		Items:    make([]itemCell, 0, len(items)),
 		Timeline: timeline,
@@ -352,6 +357,19 @@ func (s *Server) handleAlbumModeFromGrid(w http.ResponseWriter, r *http.Request)
 	mode := store.SyncMode(r.FormValue("mode"))
 
 	if err := s.store.SetAlbumSyncMode(albumID, mode); err != nil {
+		if errors.Is(err, store.ErrLocalAlbumSyncMode) {
+			view, viewErr := s.albumView(albumID, pageNumber(r))
+			if viewErr != nil {
+				http.Error(w, "local albums cannot change Google sync mode", http.StatusBadRequest)
+				return
+			}
+			data := s.page(r, view.DisplayTitle())
+			data.Error = "Local albums cannot change Google sync mode."
+			view.VaultReady = s.vaultReadyForRequest(r)
+			data.Data = view
+			render(w, http.StatusBadRequest, "album", data)
+			return
+		}
 		log.Printf("web: setting a sync mode from the grid: %v", err)
 		s.backToGrid(w, r, "error", "That album could not be updated.")
 		return
@@ -366,6 +384,10 @@ func (s *Server) handleAlbumModeFromGrid(w http.ResponseWriter, r *http.Request)
 // visits it, and a full sync is a long wait for the answer to "what is in here?".
 func (s *Server) handleAlbumItemRefresh(w http.ResponseWriter, r *http.Request) {
 	albumID := r.PathValue("id")
+	if album, err := s.store.Album(albumID); err == nil && album.Kind == store.AlbumLocal {
+		s.backToGrid(w, r, "notice", "Local albums are not synced with Google Photos.")
+		return
+	}
 
 	switch err := s.runs.StartAlbumListing(albumID, "web ui"); {
 	case err == nil:
@@ -376,6 +398,67 @@ func (s *Server) handleAlbumItemRefresh(w http.ResponseWriter, r *http.Request) 
 		log.Printf("web: listing an album: %v", err)
 		s.backToGrid(w, r, "error", "Could not start: "+err.Error())
 	}
+}
+
+func (s *Server) handleLocalAlbumUpload(w http.ResponseWriter, r *http.Request) {
+	albumID := r.PathValue("id")
+	album, err := s.store.Album(albumID)
+	if err != nil {
+		http.Error(w, "album not found", http.StatusNotFound)
+		return
+	}
+	if album.Kind != store.AlbumLocal {
+		s.backToGrid(w, r, "error", "Photos can only be uploaded to local albums.")
+		return
+	}
+	items, err := s.streamLocalMultipart(r, albumID)
+	if err != nil {
+		s.backToGrid(w, r, "error", "Could not upload: "+err.Error())
+		return
+	}
+	if len(items) == 0 {
+		s.backToGrid(w, r, "error", "Choose at least one photo or video to upload.")
+		return
+	}
+	s.backToGrid(w, r, "notice", "Uploaded "+quantity(len(items), "file")+" to this local album.")
+}
+
+func (s *Server) handleLocalAlbumRename(w http.ResponseWriter, r *http.Request) {
+	albumID := r.PathValue("id")
+	if err := r.ParseForm(); err != nil {
+		s.backToGrid(w, r, "error", "The form could not be read.")
+		return
+	}
+	if err := s.store.RenameLocalAlbum(albumID, r.FormValue("title")); err != nil {
+		s.backToGrid(w, r, "error", "Could not rename album: "+err.Error())
+		return
+	}
+	s.relinkAlbums()
+	s.backToGrid(w, r, "notice", "Local album renamed.")
+}
+
+func (s *Server) handleLocalAlbumDelete(w http.ResponseWriter, r *http.Request) {
+	albumID := r.PathValue("id")
+	if err := s.store.DeleteLocalAlbum(albumID); err != nil {
+		s.backToGrid(w, r, "error", "Could not delete album: "+err.Error())
+		return
+	}
+	s.relinkAlbums()
+	http.Redirect(w, r, "/albums?notice="+url.QueryEscape("Local album deleted. Backed-up library photos were kept."), http.StatusSeeOther)
+}
+
+func (s *Server) handleLocalAlbumRemoveItem(w http.ResponseWriter, r *http.Request) {
+	albumID := r.PathValue("id")
+	if err := r.ParseForm(); err != nil {
+		s.backToGrid(w, r, "error", "The form could not be read.")
+		return
+	}
+	if err := s.store.RemoveItemFromLocalAlbum(albumID, r.FormValue("media_key")); err != nil {
+		s.backToGrid(w, r, "error", "Could not remove item: "+err.Error())
+		return
+	}
+	s.relinkAlbums()
+	s.backToGrid(w, r, "notice", "Item removed from this local album.")
 }
 
 func (s *Server) backToGrid(w http.ResponseWriter, r *http.Request, kind, message string) {
@@ -410,12 +493,17 @@ func (v albumView) DisplayTitle() string {
 // under it costs more than the moving counts are worth.
 func (v albumView) Listing() bool { return v.Running && len(v.Items) == 0 }
 
-// Badge marks an album that is someone else's to change underneath the user.
+// Badge marks an album that is someone else's to change underneath the user, or a local-only
+// album that does not exist in Google Photos.
 func (v albumView) Badge() string {
-	if v.Kind == store.AlbumShared {
+	switch v.Kind {
+	case store.AlbumShared:
 		return "shared with you"
+	case store.AlbumLocal:
+		return "local album"
+	default:
+		return ""
 	}
-	return ""
 }
 
 // Placeholders stands in for the cells a walk has not produced yet. The count is a picture of

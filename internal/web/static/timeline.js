@@ -407,6 +407,13 @@
       const element = document.createElement("div");
       element.className = "rail";
       element.hidden = true;
+      element.setAttribute("role", "slider");
+      element.setAttribute("tabindex", "0");
+      element.setAttribute("aria-label", "Timeline scrubber");
+      element.setAttribute("aria-orientation", "vertical");
+      element.setAttribute("aria-valuemin", "0");
+      element.setAttribute("aria-valuemax", String(Math.max(0, total - 1)));
+      element.setAttribute("aria-valuenow", "0");
       element.innerHTML =
         '<div class="rail-track"><div class="rail-mark"></div>' +
         '<div class="rail-label" hidden></div></div>';
@@ -455,7 +462,10 @@
           placedFor = track.clientHeight;
           place();
         }
-        mark.style.top = `${fractionOf(indexAtTop()) * track.clientHeight}px`;
+        const current = indexAtTop();
+        mark.style.top = `${fractionOf(current) * track.clientHeight}px`;
+        element.setAttribute("aria-valuenow", String(current));
+        element.setAttribute("aria-valuetext", bandOfIndex(current).name);
       }
 
       function indexUnder(clientY) {
@@ -487,16 +497,44 @@
         if (dragging) scrollToIndex(itemIndex);
       });
 
-      const letGo = () => {
+      const letGo = (event) => {
         if (!dragging) return;
         dragging = false;
         element.classList.remove("rail-dragging");
+        // On touch devices pointerleave does not reliably fire after lifting a finger, so hide
+        // the floating month pill on touch lift and on any pointercancel.
+        if (event && (event.pointerType === "touch" || event.type === "pointercancel")) {
+          label.hidden = true;
+        }
         scheduleFetch();
       };
       element.addEventListener("pointerup", letGo);
       element.addEventListener("pointercancel", letGo);
       element.addEventListener("pointerleave", () => {
         if (!dragging) label.hidden = true;
+      });
+      element.addEventListener("blur", () => {
+        if (!dragging) label.hidden = true;
+      });
+      element.addEventListener("keydown", (event) => {
+        const current = indexAtTop();
+        const stepSmall = Math.max(1, Math.round(total / 40));
+        const stepLarge = Math.max(1, Math.round(total / 10));
+        let next = null;
+        if (event.key === "ArrowDown") next = Math.min(total - 1, current + stepSmall);
+        else if (event.key === "ArrowUp") next = Math.max(0, current - stepSmall);
+        else if (event.key === "PageDown") next = Math.min(total - 1, current + stepLarge);
+        else if (event.key === "PageUp") next = Math.max(0, current - stepLarge);
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = total - 1;
+        if (next === null) return;
+        event.preventDefault();
+        scrollToIndex(next);
+        const box = track.getBoundingClientRect();
+        say(next, box.top + fractionOf(next) * box.height);
+        element.setAttribute("aria-valuenow", String(next));
+        element.setAttribute("aria-valuetext", bandOfIndex(next).name);
+        scheduleFetch();
       });
 
       return { element, place, follow };

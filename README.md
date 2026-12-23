@@ -28,6 +28,16 @@ tour.
   no longer enough, letting you sign in through an embedded browser from your phone without
   touching the server.
 - **Reports to Home Assistant** over MQTT, building its own entities through MQTT Discovery.
+- **Holds an encrypted personal vault** behind a separate passphrase, using Go's post-quantum
+  hybrid KEM (`MLKEM1024-P384` HPKE) with Argon2id and chunked `XChaCha20-Poly1305`. Supports
+  encrypted vault albums, sealing files even while locked, RAM-only decryption over HTTPS (or
+  direct localhost), offline recovery keys, and the standalone `gpb vault` CLI.
+- **Supports local-only albums** (outside Google Photos) with direct upload, EXIF GPS place
+  search, SHA-256 verification, `/photos/albums/` symlinks, and streaming ZIP downloads.
+- **Ships as a modern mobile-first PWA and a native Android app** ([android/](android/README.md)),
+  with a fixed 5-tab mobile bar, visual album cover cards, touch swipe/pinch viewers,
+  TOFU self-signed TLS certificate pinning, MediaStore photo & whole-album phone downloads,
+  and Android Share Sheet uploads.
 
 ## Choosing what to back up
 
@@ -80,6 +90,35 @@ The live block is the run happening now — what it has listed, what it has down
 file each worker is partway through. Below it is every run that came before, including the ones
 that went badly: an interrupted run and a partial one say so, and a partial one says what was
 still failing when it ran out of work it could do.
+
+## Encrypted vault
+
+Sensitive photographs, videos and arbitrary files (such as items you keep in Google Photos'
+Locked Folder) can live in a passphrase-encrypted vault under `<photos>/vault/`, completely
+separate from the plaintext pool, `state.db`, `/photos/albums/`, the disk thumbnail cache and
+Home Assistant MQTT.
+
+- **Post-quantum hybrid encryption.** Each item is sealed in a single pass with Go 1.26's
+  `crypto/hpke` `MLKEM1024-P384` hybrid KEM (NIST FIPS 203 Category 5 + P-384) and chunked
+  64 KiB `XChaCha20-Poly1305`, with the private seed wrapped by Argon2id (128 MiB) under a
+  passphrase separate from the web UI password, plus a one-time 56-character Crockford Base32
+  offline recovery key. Changing the passphrase re-wraps only the keyslot.
+- **Seal while locked.** Uploads via `/vault` or `gpb vault add` encrypt directly to the
+  public key into an inbox and remain unreadable — even to the running daemon — until you
+  unlock. Opening the vault absorbs the inbox into a symmetrically authenticated encrypted
+  index (`index.gpbv`) and streams videos with O(1) HTTP Range seeking straight from encrypted
+  chunks, without ever writing decrypted bytes or thumbnails to disk.
+- **Move from your library.** Any backed-up photo can be copied or moved into the vault from
+  the photo viewer or `gpb vault move`. Moving verifies the sealed hash, removes the local
+  plaintext copies and cached thumbnails, scrubs the database WAL, and records fail-closed
+  HMAC exclusions in `/data/vault/` so future nightly syncs will not silently re-download it.
+  `gpb` never deletes from Google Photos, so moving removes only the local plaintext copy —
+  delete the original in Google Photos (and empty Google's bin) if you want it gone upstream.
+- **Transport and locking.** Web unlock and uploads require HTTPS (or direct non-container
+  loopback) so the vault passphrase never crosses a LAN in the clear. Unlocked keys stay in
+  RAM per web session, auto-lock after 15 minutes of inactivity (configurable in Settings),
+  and are wiped on logout, restart or daemon exit. Failed attempts persist on disk so a
+  container restart cannot bypass lockout.
 
 ## Settings, and Home Assistant
 
@@ -159,6 +198,9 @@ gpb verify [--repair]      re-read the backed-up files and check them against th
 gpb duplicates [--delete] [--link]
                            list photos kept as more than one file
 gpb probe <key|file>...    ask Google for items as a run would and say what came back
+gpb vault <subcommand>     manage the post-quantum encrypted vault (init, status, add, move,
+                           list, export, verify [--deep], passwd, recover, rotate-recovery,
+                           quarantine, unexclude, rm)
 ```
 
 `verify` is the one nothing else does: a run notices a file that has *gone*, but a file quietly
@@ -244,9 +286,11 @@ internal/syncer/         the backup run itself — listing, download, resume, re
 internal/engine/         assembling a run: warm the profile, harvest the session, wire the syncer
 internal/links/          <photos>/albums/, the symlink view of the pool
 internal/thumbs/         thumbnail fetch and disk cache
+internal/vault/          post-quantum encrypted vault (HPKE MLKEM1024-P384, Argon2id, AEAD)
 internal/web/            every page, its templates and its stylesheet
 internal/homeassistant/  the MQTT bridge and its discovery messages
 internal/daemon/         scheduler, keepalive, notify hook, wiring
+android/                 native Kotlin + Jetpack Compose Material 3 Android app (dev.gpb.app)
 deploy/                  the two installation guides, the Quadlet unit, the image's entrypoint
 design/                  the web design brief, and static previews of every page
 docs/                    the screenshots this README shows
@@ -276,7 +320,7 @@ rendered HTML answers. They are skipped by default, for the same reason as the p
 want a Chrome:
 
 ```bash
-GPB_BROWSER=1 go test ./internal/web/ -run 'Viewer|AlbumsPage|Timeline'
+GPB_BROWSER=1 go test ./internal/web/ -run 'Viewer|AlbumsPage|Timeline|Mobile'
 ```
 
 ## Where it has got to

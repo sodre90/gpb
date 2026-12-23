@@ -468,3 +468,67 @@ func TestValidateRejectsUnusableWarmupSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestVaultConfigDefaultsRoundTripAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Vault.AutoLock.Duration != 15*time.Minute {
+		t.Fatalf("default auto_lock = %v, want 15m", cfg.Vault.AutoLock)
+	}
+	if want := cfg.PhotosDir + "/vault"; cfg.VaultDir() != want {
+		t.Fatalf("default VaultDir = %q, want %q", cfg.VaultDir(), want)
+	}
+	if want := dir + "/vault"; cfg.VaultDataDir() != want {
+		t.Fatalf("VaultDataDir = %q, want %q", cfg.VaultDataDir(), want)
+	}
+
+	pinned := strings.Repeat("aB", 32)
+	cfg.Vault = Vault{
+		Dir:             "/mnt/custom-vault",
+		PinnedID:        pinned,
+		AutoLock:        Duration{30 * time.Minute},
+		AllowHTTPUnlock: true,
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate valid vault config: %v", err)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	reloaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if reloaded.VaultDir() != "/mnt/custom-vault" || reloaded.Vault.PinnedID != pinned ||
+		reloaded.Vault.AutoLock.Duration != 30*time.Minute || !reloaded.Vault.AllowHTTPUnlock {
+		t.Fatalf("vault config did not round-trip: %+v", reloaded.Vault)
+	}
+
+	badAutoLock := Defaults()
+	badAutoLock.Vault.AutoLock = Duration{30 * time.Second}
+	if err := badAutoLock.Validate(); err == nil {
+		t.Error("expected error for auto_lock < 1m")
+	}
+
+	badPin := Defaults()
+	badPin.Vault.PinnedID = "too-short"
+	if err := badPin.Validate(); err == nil {
+		t.Error("expected error for invalid pinned_id")
+	}
+}
+
+func TestVerifyPasswordRejectsZeroOrTinyArgonParamsWithoutPanic(t *testing.T) {
+	for _, hash := range []string{
+		"$argon2id$v=19$m=65536,t=3,p=0$c2FsdA$aGFzaA",
+		"$argon2id$v=19$m=65536,t=0,p=1$c2FsdA$aGFzaA",
+		"$argon2id$v=19$m=512,t=3,p=1$c2FsdA$aGFzaA",
+	} {
+		if _, err := VerifyPassword(hash, "pw"); err == nil {
+			t.Errorf("VerifyPassword(%q) accepted invalid argon2 params", hash)
+		}
+	}
+}

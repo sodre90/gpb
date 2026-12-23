@@ -128,6 +128,40 @@ func (c *Cache) fetchAndStore(ctx context.Context, mediaKey, baseURL string, fet
 	return buffer.Bytes(), nil
 }
 
+// Delete removes the cached thumbnail file for key, ignoring a missing file.
+func (c *Cache) Delete(key string) error {
+	if key == "" {
+		return nil
+	}
+	if err := os.Remove(c.pathFor(key)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Peek returns cached thumbnail bytes for key without contacting any upstream fetcher.
+func (c *Cache) Peek(key string) ([]byte, bool) {
+	if key == "" {
+		return nil, false
+	}
+	data, err := c.read(key)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+// Put writes thumbnail bytes directly into the disk cache for key.
+func (c *Cache) Put(key string, data []byte) error {
+	if key == "" {
+		return errors.New("a thumbnail was stored without a key")
+	}
+	if len(data) == 0 {
+		return errors.New("refusing to cache an empty thumbnail")
+	}
+	return c.write(key, data)
+}
+
 // read serves a hit and bumps the file's mtime, which is the whole of the LRU bookkeeping.
 // atime would be the natural choice and is untrustworthy under relatime.
 func (c *Cache) read(mediaKey string) ([]byte, error) {

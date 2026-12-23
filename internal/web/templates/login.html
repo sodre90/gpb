@@ -1,8 +1,27 @@
 {{define "content"}}
-<form method="post" action="/login" class="card">
-  <input type="hidden" name="next" value="{{.Data}}">
-  <label for="password">Password</label>
-  <input type="password" id="password" name="password" autocomplete="current-password" autofocus required>
-  <button type="submit" class="primary">Log in</button>
-</form>
+<section class="card login-hero">
+  <div class="login-hero-head">
+    <svg class="login-hero-icon" viewBox="0 0 64 64" width="56" height="56" aria-hidden="true">
+      <defs>
+        <linearGradient id="gpb-login-grad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#2563eb"/>
+          <stop offset="100%" stop-color="#0ea5e9"/>
+        </linearGradient>
+      </defs>
+      <rect width="64" height="64" rx="16" fill="url(#gpb-login-grad)"/>
+      <path d="M32 11l17 6.5v13.25c0 11.5-7.25 19.75-17 23-9.75-3.25-17-11.5-17-23V17.5L32 11z"
+            stroke="#fff" stroke-width="3.2" stroke-linejoin="round" fill="rgba(255,255,255,0.14)"/>
+      <rect x="22" y="25.5" width="20" height="14.5" rx="3" stroke="#fff" stroke-width="2.6" fill="rgba(255,255,255,0.16)"/>
+      <circle cx="32" cy="32.75" r="4" stroke="#fff" stroke-width="2.6" fill="none"/>
+    </svg>
+    <h1>gpb</h1>
+    <p class="login-hero-sub">Personal Google Photos backup &amp; encrypted vault</p>
+  </div>
+  <form method="post" action="/login" class="login-hero-form">
+    <input type="hidden" name="next" value="{{.Data}}">
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" autocomplete="current-password" autofocus required>
+    <button type="submit" class="primary">Log in</button>
+  </form>
+</section>
 {{end}}

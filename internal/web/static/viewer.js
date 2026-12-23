@@ -14,6 +14,7 @@
   let group = null;
   let showing = -1;
   let asked = 0;
+  let currentCell = null;
 
   // What the stage is holding and how closely it is being looked at. Scale 1 is the whole
   // photograph in the window; above it the photograph is larger than the window and the pan says
@@ -22,6 +23,7 @@
   let scale = 1;
   let panX = 0;
   let panY = 0;
+  let vaultBusy = false;
 
   const furthestIn = 8;
   const dragSlop = 3;
@@ -72,6 +74,7 @@
     reveal(cells);
     return {
       length: cells.length,
+      vaultReady: grid.dataset.vaultReady === "1",
       at: (index) => Promise.resolve(cells[index]),
       indexOf: (cell) => cells.indexOf(cell),
     };
@@ -81,6 +84,7 @@
   // ones that have not, which have no key and cannot be opened.
   function timelineGroup(grid) {
     const timeline = grid.gpbTimeline;
+    timeline.vaultReady = grid.dataset.vaultReady === "1";
     reveal(Array.from(timeline.cells()));
     grid.addEventListener("gpb:cells", (event) => reveal(event.detail.cells));
     return timeline;
@@ -102,6 +106,7 @@
   }
 
   function present(cell, index) {
+    currentCell = cell;
     const held = cell.hasAttribute("data-held");
     const key = encodeURIComponent(cell.dataset.key);
 
@@ -113,8 +118,70 @@
       cell.dataset.caption + (held ? "" : " — not backed up yet, so this is Google’s thumbnail");
     viewer.querySelector(".viewer-counter").textContent =
       `${(index + 1).toLocaleString("en-US")} of ${group.length.toLocaleString("en-US")}`;
+    updateVaultBar(held);
 
     if (!viewer.open) viewer.showModal();
+  }
+
+  function updateVaultBar(held) {
+    const bar = viewer.querySelector(".viewer-vault");
+    if (!bar) return;
+    const available = Boolean(held && group && group.vaultReady);
+    bar.hidden = !available;
+    const panel = bar.querySelector(".viewer-vault-panel");
+    const confirmBox = bar.querySelector(".viewer-vault-confirm");
+    const status = bar.querySelector(".viewer-vault-status");
+    if (panel) panel.hidden = true;
+    if (confirmBox) confirmBox.hidden = true;
+    if (status) {
+      status.textContent = "";
+      status.hidden = true;
+    }
+  }
+
+  async function sendToVault(mode) {
+    if (!currentCell || vaultBusy) return;
+    vaultBusy = true;
+    const bar = viewer.querySelector(".viewer-vault");
+    const status = bar.querySelector(".viewer-vault-status");
+    const panel = bar.querySelector(".viewer-vault-panel");
+    const confirmBox = bar.querySelector(".viewer-vault-confirm");
+    const vaultButtons = bar.querySelectorAll("button");
+    vaultButtons.forEach((btn) => { btn.disabled = true; });
+    status.hidden = false;
+    status.textContent = mode === "move" ? "Moving to vault…" : "Copying to vault…";
+
+    try {
+      const response = await fetch("/vault/from-library", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+        },
+        body: JSON.stringify({
+          media_key: currentCell.dataset.key,
+          mode,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.ok) {
+        status.textContent = result.error || "Could not add this item to the vault.";
+        return;
+      }
+      status.textContent = result.notice || "Done.";
+      if (panel) panel.hidden = true;
+      if (confirmBox) confirmBox.hidden = true;
+      if (mode === "move" && currentCell) {
+        currentCell.removeAttribute("data-held");
+        const mark = currentCell.querySelector(".grid-mark.done");
+        if (mark) mark.remove();
+      }
+    } catch {
+      status.textContent = "Network error while talking to the vault.";
+    } finally {
+      vaultBusy = false;
+      vaultButtons.forEach((btn) => { btn.disabled = false; });
+    }
   }
 
   function mediaFor(cell, held, key) {
@@ -122,6 +189,8 @@
       const video = document.createElement("video");
       video.src = `/image/${key}`;
       video.controls = true;
+      video.playsInline = true;
+      video.setAttribute("playsinline", "");
       video.autoplay = true;
       return video;
     }
@@ -210,18 +279,116 @@
       '<button type="button" class="viewer-step viewer-back" data-step="-1" aria-label="Previous">‹</button>' +
       '<button type="button" class="viewer-step viewer-on" data-step="1" aria-label="Next">›</button>' +
       '<figure><div class="viewer-stage"></div><figcaption></figcaption>' +
-      '<p class="viewer-counter small"></p></figure>';
+      '<p class="viewer-counter small"></p>' +
+      '<div class="viewer-vault" hidden>' +
+      '<button type="button" class="viewer-vault-toggle" data-vault-toggle>Vault</button>' +
+      '<div class="viewer-vault-panel" hidden>' +
+      '<button type="button" data-vault-copy>Copy to vault</button>' +
+      '<button type="button" data-vault-move-ask>Move to vault (remove plaintext)</button>' +
+      '</div>' +
+      '<div class="viewer-vault-confirm" hidden>' +
+      '<p class="small">Moving removes the local plaintext copy and prevents gpb from downloading it again, ' +
+      'but the unencrypted original remains in Google Photos until you delete it there (and empty Google’s bin).</p>' +
+      '<button type="button" data-vault-move-confirm>Confirm move</button>' +
+      '<button type="button" data-vault-cancel>Cancel</button>' +
+      '</div>' +
+      '<p class="viewer-vault-status small" role="status" hidden></p>' +
+      '</div></figure>';
 
     let dragFrom = null;
     let dragged = false;
+    const touches = new Map();
+    let pinch = null;
+    let touchStart = null;
+    let touchMoved = false;
+    let suppressClickUntil = 0;
+    let lastTap = { x: 0, y: 0, time: 0 };
+
+    function suppressSyntheticClick() {
+      suppressClickUntil = performance.now() + 350;
+    }
+
+    function twoTouchGeometry() {
+      const [a, b] = Array.from(touches.values());
+      return {
+        dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+        midX: (a.x + b.x) / 2,
+        midY: (a.y + b.y) / 2,
+      };
+    }
+
+    function clearSwipePreview() {
+      if (framed && scale === 1) {
+        framed.style.transition = "";
+        framed.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+      }
+      dialog.style.background = "";
+    }
 
     dialog.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch") {
+        if (!event.target.closest(".viewer-stage") || event.target.closest("video")) return;
+        touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (touches.size === 2 && zoomable()) {
+          const geo = twoTouchGeometry();
+          pinch = { dist: geo.dist, midX: geo.midX, midY: geo.midY, scale, panX, panY };
+          touchStart = null;
+          dragFrom = null;
+          touchMoved = true;
+        } else if (touches.size === 1) {
+          touchStart = { x: event.clientX, y: event.clientY, time: Date.now() };
+          touchMoved = false;
+          if (scale > 1) {
+            dragFrom = { x: event.clientX, y: event.clientY, panX, panY };
+          }
+        }
+        return;
+      }
+
       dragged = false;
       if (scale === 1 || !event.target.closest(".viewer-stage")) return;
       dragFrom = { x: event.clientX, y: event.clientY, panX, panY };
     });
 
     dialog.addEventListener("pointermove", (event) => {
+      if (event.pointerType === "touch" && touches.has(event.pointerId)) {
+        touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (pinch && touches.size >= 2 && zoomable()) {
+          const geo = twoTouchGeometry();
+          const nextScale = Math.min(furthestIn, Math.max(1, pinch.scale * (geo.dist / pinch.dist)));
+          const growth = nextScale / pinch.scale;
+          const stageBox = stage().getBoundingClientRect();
+          const centerX = stageBox.left + stageBox.width / 2;
+          const centerY = stageBox.top + stageBox.height / 2;
+          panX = pinch.panX + (1 - growth) * (pinch.midX - (centerX + pinch.panX)) + (geo.midX - pinch.midX);
+          panY = pinch.panY + (1 - growth) * (pinch.midY - (centerY + pinch.panY)) + (geo.midY - pinch.midY);
+          scale = nextScale;
+          touchMoved = true;
+          hold();
+          return;
+        }
+        if (dragFrom && scale > 1) {
+          panX = dragFrom.panX + event.clientX - dragFrom.x;
+          panY = dragFrom.panY + event.clientY - dragFrom.y;
+          if (Math.hypot(event.clientX - dragFrom.x, event.clientY - dragFrom.y) > dragSlop) {
+            touchMoved = true;
+          }
+          hold();
+          return;
+        }
+        if (touchStart && scale === 1 && framed) {
+          const dx = event.clientX - touchStart.x;
+          const dy = event.clientY - touchStart.y;
+          if (Math.hypot(dx, dy) > 8) touchMoved = true;
+          if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 10) {
+            framed.style.transform = `translate(${dx * 0.45}px, 0px) scale(1)`;
+          } else if (dy > 10 && dy > Math.abs(dx) * 1.2) {
+            framed.style.transform = `translate(0px, ${dy * 0.65}px) scale(1)`;
+          }
+        }
+        return;
+      }
+
       if (!dragFrom) return;
       panX = dragFrom.panX + event.clientX - dragFrom.x;
       panY = dragFrom.panY + event.clientY - dragFrom.y;
@@ -229,7 +396,68 @@
       hold();
     });
 
-    const letGo = () => (dragFrom = null);
+    const letGo = (event) => {
+      if (event.pointerType === "touch" && touches.has(event.pointerId)) {
+        const start = touchStart;
+        const wasPinch = Boolean(pinch);
+        const moved = touchMoved;
+        touches.delete(event.pointerId);
+
+        if (touches.size < 2 && pinch) {
+          pinch = null;
+          if (scale < 1.05) fit();
+          suppressSyntheticClick();
+        }
+        if (touches.size === 0) {
+          dragFrom = null;
+          touchStart = null;
+          if (!wasPinch && start && scale === 1) {
+            const dx = event.clientX - start.x;
+            const dy = event.clientY - start.y;
+            if (Math.abs(dx) >= 50 && Math.abs(dy) < 80) {
+              suppressSyntheticClick();
+              clearSwipePreview();
+              step(dx < 0 ? 1 : -1);
+              return;
+            }
+            if (dy >= 90 && Math.abs(dx) < 80) {
+              suppressSyntheticClick();
+              clearSwipePreview();
+              dialog.close();
+              return;
+            }
+            clearSwipePreview();
+            if (!moved && zoomable() && event.target === framed) {
+              const now = Date.now();
+              if (now - lastTap.time < 320 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 35) {
+                lastTap = { x: 0, y: 0, time: 0 };
+                suppressSyntheticClick();
+                zoomAbout(2.5, event.clientX, event.clientY);
+                return;
+              }
+              lastTap = { x: event.clientX, y: event.clientY, time: now };
+              suppressSyntheticClick();
+              return;
+            }
+          } else if (!wasPinch && start && scale > 1 && !moved && zoomable() && event.target === framed) {
+            const now = Date.now();
+            if (now - lastTap.time < 320 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 35) {
+              lastTap = { x: 0, y: 0, time: 0 };
+              suppressSyntheticClick();
+              fit();
+              return;
+            }
+            lastTap = { x: event.clientX, y: event.clientY, time: now };
+            suppressSyntheticClick();
+          } else if (moved) {
+            suppressSyntheticClick();
+          }
+        }
+        return;
+      }
+
+      dragFrom = null;
+    };
     dialog.addEventListener("pointerup", letGo);
     dialog.addEventListener("pointercancel", letGo);
 
@@ -243,6 +471,10 @@
     }, { passive: false });
 
     dialog.addEventListener("click", (event) => {
+      if (performance.now() < suppressClickUntil) {
+        suppressClickUntil = 0;
+        return;
+      }
       // The end of a pan is a click as far as the browser is concerned, and closing the viewer
       // because somebody dragged the photograph would be a poor answer to the gesture.
       if (dragged) {
@@ -251,17 +483,44 @@
       }
       const stepper = event.target.closest("[data-step]");
       if (stepper) return step(Number(stepper.dataset.step));
+      if (event.target.closest("[data-vault-toggle]")) {
+        const panel = dialog.querySelector(".viewer-vault-panel");
+        const confirmBox = dialog.querySelector(".viewer-vault-confirm");
+        if (confirmBox) confirmBox.hidden = true;
+        if (panel) panel.hidden = !panel.hidden;
+        return;
+      }
+      if (event.target.closest("[data-vault-copy]")) {
+        sendToVault("copy");
+        return;
+      }
+      if (event.target.closest("[data-vault-move-ask]")) {
+        dialog.querySelector(".viewer-vault-panel").hidden = true;
+        dialog.querySelector(".viewer-vault-confirm").hidden = false;
+        return;
+      }
+      if (event.target.closest("[data-vault-move-confirm]")) {
+        sendToVault("move");
+        return;
+      }
+      if (event.target.closest("[data-vault-cancel]")) {
+        dialog.querySelector(".viewer-vault-confirm").hidden = true;
+        return;
+      }
+      if (event.target.closest(".viewer-vault")) return;
       if (event.target === framed) return closerOrBack(event.clientX, event.clientY);
-      // Anywhere that is not the photo itself closes: the backdrop is the biggest, most obvious
-      // target on the screen and every viewer ever made has closed on it.
-      if (!event.target.closest("figure") || event.target.closest("[data-close]")) dialog.close();
+      // Anywhere that is not the photo itself closes: the backdrop and letterbox are the biggest,
+      // most obvious targets on the screen and every viewer ever made has closed on them.
+      if (!event.target.closest("figure") || event.target === stage() || event.target.closest("[data-close]")) dialog.close();
     });
 
     // Escape closes the dialog without asking anyone, and a video left in the stage would go on
     // playing behind the page it is no longer part of.
     dialog.addEventListener("close", () => {
+      suppressClickUntil = 0;
       dialog.querySelector(".viewer-stage").replaceChildren();
       framed = null;
+      currentCell = null;
       fit();
     });
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/url"
@@ -35,8 +36,31 @@ type Config struct {
 	Places    Places   `toml:"places"`
 	Notify    Notify   `toml:"notify"`
 	MQTT      MQTT     `toml:"mqtt"`
+	Vault     Vault    `toml:"vault"`
 
 	dataDir string
+}
+
+// Vault configures the encrypted personal vault stored alongside the backup pool.
+type Vault struct {
+	Dir             string   `toml:"dir"`
+	PinnedID        string   `toml:"pinned_id"`
+	AutoLock        Duration `toml:"auto_lock"`
+	AllowHTTPUnlock bool     `toml:"allow_http_unlock"`
+}
+
+func (v Vault) validate() error {
+	if v.AutoLock.Duration < time.Minute {
+		return fmt.Errorf("vault.auto_lock must be at least 1m")
+	}
+	pinned := strings.TrimSpace(v.PinnedID)
+	if pinned != "" {
+		b, err := hex.DecodeString(pinned)
+		if err != nil || len(b) != 32 {
+			return fmt.Errorf("vault.pinned_id must be 64 hex characters (32 bytes)")
+		}
+	}
+	return nil
 }
 
 type Web struct {
@@ -339,6 +363,9 @@ func Defaults() Config {
 			TopicPrefix:     "gpb",
 			DiscoveryPrefix: "homeassistant",
 		},
+		Vault: Vault{
+			AutoLock: Duration{15 * time.Minute},
+		},
 	}
 }
 
@@ -400,6 +427,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Web.TLS.Validate(); err != nil {
+		return err
+	}
+	if err := c.Vault.validate(); err != nil {
 		return err
 	}
 	if c.Schedule.KeepaliveInterval.Duration < time.Minute {
@@ -469,6 +499,21 @@ func (c Config) TLSDir() string {
 // it is: deleting it costs re-fetches and nothing else.
 func (c Config) ThumbCacheDir() string {
 	return filepath.Join(c.DataDir(), "cache", "thumbs")
+}
+
+// VaultDir is where encrypted vault blobs, vault.json, and index.gpbv live.
+func (c Config) VaultDir() string {
+	if c.Vault.Dir != "" {
+		return c.Vault.Dir
+	}
+	return filepath.Join(c.PhotosDir, "vault")
+}
+
+// VaultDataDir sits under the private 0700 data directory and holds vault control
+// state that must never live next to the encrypted blobs (exclusion.key,
+// exclusions.dat, guard.json).
+func (c Config) VaultDataDir() string {
+	return filepath.Join(c.DataDir(), "vault")
 }
 
 func (c Config) HasPassword() bool {

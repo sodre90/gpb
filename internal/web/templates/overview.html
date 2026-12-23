@@ -13,12 +13,12 @@
 <section class="empty">
   <p>Nothing is being backed up yet. Choose an album, or turn on your whole library — until
      then a backup run has nothing to fetch.</p>
-  <p><a href="/albums">Choose what to back up</a></p>
+  <p><a class="btn primary" href="/albums">Choose what to back up</a></p>
 </section>
 {{else}}
 <section class="card">
   <h2>Backup</h2>
-  <p>{{if .Albums}}{{quantity .Albums "album"}}{{end}}{{if and .Albums .Library}} and {{end}}{{if .Library}}your whole library{{end}}</p>
+  <p class="muted small">{{if .Albums}}{{quantity .Albums "album"}}{{end}}{{if and .Albums .Library}} and {{end}}{{if .Library}}your whole library{{end}}</p>
   {{if .Walked}}
     <div class="stats">
       <p class="stat"><span class="stat-value">{{count .Known}}</span> <span class="stat-label">photos</span></p>
@@ -81,6 +81,23 @@
     <p class="small muted">last confirmed {{.LastSuccess}} · <a href="/reauth">details</a></p>
   </section>
   {{end}}
+
+  <section class="card">
+    <h2>Encrypted vault</h2>
+    {{if .Vault.HeaderMissing}}
+      <p class="state bad">Header missing</p>
+      <p class="small muted"><code>vault.json</code> is missing. <a href="/vault">View details</a></p>
+    {{else if not .Vault.Initialized}}
+      <p class="muted">Not initialized yet.</p>
+      <p class="small muted">Post-quantum private storage for sensitive photos and files. <a href="/vault">Set up vault</a></p>
+    {{else if .Vault.Unlocked}}
+      <p class="state ok">Unlocked</p>
+      <p class="small muted">Active in this browser session. <a href="/vault">Open vault</a></p>
+    {{else}}
+      <p class="state ok">Locked</p>
+      <p class="small muted">Keys are cleared from memory. <a href="/vault">Open vault</a></p>
+    {{end}}
+  </section>
 </div>
 
 {{if .Waiting}}

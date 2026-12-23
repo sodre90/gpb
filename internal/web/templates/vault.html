@@ -1,0 +1,602 @@
+{{define "content"}}
+{{with .Data}}
+
+{{if eq .State "blocked"}}
+<section class="card vault-hero">
+  <div class="vault-hero-icon vault-hero-warn" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+  </div>
+  <h2>Unlocked vault access is disabled over plain HTTP</h2>
+  <p>
+    Your vault passphrase, recovery key, and decrypted photos are refused over unencrypted HTTP
+    connections from another device so they cannot cross your network in the clear.
+  </p>
+  <p class="muted small">
+    Enable HTTPS on the <a href="/settings">Settings page</a> (under <em>How this page is
+    reached</em>), or open this page directly from local loopback on the host.
+  </p>
+</section>
+
+{{else if eq .State "missing_header"}}
+<section class="card vault-hero">
+  <div class="vault-hero-icon vault-hero-danger" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+  </div>
+  <h2>Vault header is missing</h2>
+  <p class="banner danger" role="alert">
+    <code>vault.json</code> could not be found in <code class="wrap">{{.VaultDir}}</code>, yet
+    encrypted vault files or a pinned vault ID already exist.
+  </p>
+  <p>
+    Refusing to initialize a new vault so your existing encrypted index and blobs are not
+    overwritten. Restore <code>vault.json</code> from backup to regain access to this vault.
+  </p>
+</section>
+
+{{else if eq .State "uninitialized"}}
+<section class="card vault-hero">
+  <div class="vault-hero-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><rect x="9" y="11" width="6" height="5" rx="1"/><path d="M10 11V9a2 2 0 0 1 4 0v2"/></svg>
+  </div>
+  <h2>Create your encrypted vault</h2>
+  <p class="vault-cipher-pill">MLKEM1024-P384 · Argon2id · XChaCha20-Poly1305</p>
+  <p class="muted small">
+    Once created, files can be sealed into the inbox while locked using only the public key.
+    Reading or deleting them requires your passphrase or offline recovery key. Choose at least
+    12 characters different from your gpb web login password.
+  </p>
+  <form method="post" action="/vault/init" class="vault-form vault-form-centered" data-loading-form>
+    <p class="vault-field">
+      <label for="vault-init-passphrase">New vault passphrase</label>
+      <input type="password" id="vault-init-passphrase" name="passphrase" minlength="12"
+             autocomplete="new-password" required autofocus>
+    </p>
+    <p class="vault-field">
+      <label for="vault-init-confirm">Confirm vault passphrase</label>
+      <input type="password" id="vault-init-confirm" name="confirm" minlength="12"
+             autocomplete="new-password" required>
+    </p>
+    <div class="actions vault-hero-actions">
+      <button type="submit" class="primary" data-loading-text="Creating vault…">Create vault</button>
+    </div>
+  </form>
+</section>
+
+{{else if eq .State "locked"}}
+{{with .LockoutMessage}}
+<p class="banner danger" role="alert">{{.}}</p>
+{{end}}
+
+<section class="card vault-hero">
+  <div class="vault-hero-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1"/></svg>
+  </div>
+  <h2>Unlock vault</h2>
+  <p class="vault-cipher-pill">MLKEM1024-P384 · Argon2id · XChaCha20-Poly1305</p>
+  <p class="muted small">
+    {{if .VaultIDShort}}Vault <code>{{.VaultIDShort}}…</code> · {{end}}
+    {{quantity .BlobCount "encrypted file"}}
+    {{if .InboxCount}} · <span class="badge warn">{{quantity .InboxCount "sealed item"}} waiting in inbox</span>{{end}}
+    {{if .QuarantineCnt}} · <span class="badge danger">{{.QuarantineCnt}} quarantined</span>{{end}}
+    · auto-locks after {{.AutoLockLabel}} idle.
+  </p>
+  <form method="post" action="/vault/unlock" class="vault-form vault-form-centered" data-loading-form>
+    <p class="vault-field">
+      <label for="vault-unlock-passphrase">Vault passphrase</label>
+      <input type="password" id="vault-unlock-passphrase" name="passphrase"
+             autocomplete="current-password" required autofocus>
+    </p>
+    <div class="actions vault-hero-actions">
+      <button type="submit" class="primary" data-loading-text="Unlocking vault…">Unlock</button>
+    </div>
+  </form>
+
+  <details class="vault-details vault-details-left"{{if .RecoverOpen}} open{{end}}>
+    <summary>Forgot your passphrase? Reset with your offline recovery key</summary>
+    <form method="post" action="/vault/recover" class="vault-form" data-loading-form>
+      <p class="muted small">
+        Enter the 56-character Crockford Base32 recovery key you saved when the vault was created
+        or last rotated, and choose a new passphrase (at least 12 characters, different from your
+        web login password).
+      </p>
+      <p class="vault-field">
+        <label for="vault-recovery-input">Recovery key</label>
+        <input type="text" id="vault-recovery-input" name="recovery_key" autocomplete="off"
+               spellcheck="false" required>
+      </p>
+      <p class="vault-field">
+        <label for="vault-recover-passphrase">New vault passphrase</label>
+        <input type="password" id="vault-recover-passphrase" name="passphrase" minlength="12"
+               autocomplete="new-password" required>
+      </p>
+      <p class="vault-field">
+        <label for="vault-recover-confirm">Confirm new passphrase</label>
+        <input type="password" id="vault-recover-confirm" name="confirm" minlength="12"
+               autocomplete="new-password" required>
+      </p>
+      <div class="actions">
+        <button type="submit" data-loading-text="Resetting passphrase…">Reset passphrase and unlock</button>
+      </div>
+    </form>
+  </details>
+</section>
+
+<section class="card vault-card">
+  <h2>Seal files while locked</h2>
+  <p class="muted small">
+    Files dropped here are encrypted on arrival using the vault’s <code>MLKEM1024-P384</code>
+    public key and placed in the inbox. They stay unreadable until you unlock the vault.
+    {{if .InboxCount}}<strong>{{quantity .InboxCount "sealed envelope"}}</strong> waiting to be absorbed on next unlock.{{end}}
+  </p>
+  <form method="post" action="/vault/seal" enctype="multipart/form-data" class="vault-form vault-form-wide" data-dropzone-form>
+    <div class="vault-form-row">
+      <p class="vault-field">
+        <label for="vault-seal-notes">Notes (optional)</label>
+        <input type="text" id="vault-seal-notes" name="notes" placeholder="context for this upload">
+      </p>
+      <p class="vault-field">
+        <label for="vault-seal-tags">Tags (optional, comma-separated)</label>
+        <input type="text" id="vault-seal-tags" name="tags" placeholder="documents, travel">
+      </p>
+    </div>
+    <div class="dropzone" data-dropzone>
+      <input type="file" id="vault-seal-files" name="files" class="dropzone-input" multiple required>
+      <label for="vault-seal-files" class="dropzone-area">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span class="dropzone-title">Drop photos, videos, or files here</span>
+        <span class="dropzone-hint">or tap to choose multiple files — encrypted on arrival</span>
+      </label>
+      <ul class="dropzone-list" data-dropzone-list hidden></ul>
+      <div class="dropzone-meta" data-dropzone-meta hidden>
+        <span class="small muted" data-dropzone-summary></span>
+        <button type="button" class="btn-link small" data-dropzone-clear>Clear all</button>
+      </div>
+      <div class="dropzone-progress" data-dropzone-progress hidden>
+        <div class="dropzone-bar"><span data-dropzone-bar-fill></span></div>
+        <p class="small muted" data-dropzone-status aria-live="polite"></p>
+      </div>
+      <p class="banner danger dropzone-error" data-dropzone-error role="alert" hidden></p>
+    </div>
+    <div class="actions">
+      <button type="submit" class="primary" data-loading-text="Sealing into inbox…">Seal into inbox</button>
+    </div>
+  </form>
+</section>
+
+<section class="card vault-card">
+  <h2>Integrity check</h2>
+  <p class="muted small">
+    Verifies <code>vault.json</code>, the encrypted index envelope, and every <code>.gpbv</code>
+    container trailer without unlocking or reading any contents.
+  </p>
+  <form method="post" action="/vault/verify" data-loading-form>
+    <button type="submit" data-loading-text="Verifying…">Verify locked vault</button>
+  </form>
+  {{template "vault-verify-report" .VerifyReport}}
+</section>
+
+{{else if eq .State "unlocked"}}
+{{with .RecoveryKey}}
+<section class="card vault-recovery vault-recovery-card" role="alert">
+  <h2>Save your offline recovery key now</h2>
+  <p>
+    If you forget your vault passphrase, this recovery key is the only way back in. Store it
+    somewhere offline and separate from this disk. It is kept in memory only until you dismiss it,
+    lock the vault, or log out.
+  </p>
+  <p class="vault-recovery-box">
+    <code class="vault-recovery-key" id="vault-recovery-key">{{.}}</code>
+  </p>
+  <div class="actions">
+    <button type="button" data-copy-target="vault-recovery-key">Copy key</button>
+    <button type="button" data-print-page>Print</button>
+    <form method="post" action="/vault/recovery-ack">
+      <button type="submit" class="primary">I have saved my recovery key offline</button>
+    </form>
+  </div>
+  <p class="small muted" id="vault-copy-status" aria-live="polite"></p>
+</section>
+{{end}}
+
+{{range .Warnings}}
+<p class="banner warn" role="status">{{.}}</p>
+{{end}}
+
+<section class="card vault-bar">
+  <div class="vault-bar-info">
+    <p class="state ok">
+      Unlocked
+      <span class="small muted">· {{quantity .ItemCount "item"}}</span>
+    </p>
+    <span class="vault-countdown-pill">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+      Locks in <strong id="vault-countdown" data-expires="{{.ExpiresAt}}" data-remaining="{{.RemainingSeconds}}">{{.RemainingLabel}}</strong>
+    </span>
+  </div>
+  <div class="vault-bar-actions">
+    <form method="post" action="/vault/lock">
+      <button type="submit" class="primary">Lock now</button>
+    </form>
+  </div>
+</section>
+
+<section class="card vault-card">
+  <div class="vault-albums-head">
+    <h2>Vault albums</h2>
+    <form method="post" action="/vault/albums" class="vault-album-create">
+      <label class="sr-only" for="vault-new-album-name">New vault album name</label>
+      <input type="text" id="vault-new-album-name" name="name" placeholder="New album name…" required>
+      <button type="submit">+ New album</button>
+    </form>
+  </div>
+  {{if .Albums}}
+  <div class="vault-albums-grid">
+    {{range .Albums}}
+    <div class="vault-album-card{{if .Active}} vault-album-active{{end}}">
+      <a class="vault-album-link" href="/vault?album={{urlquery .ID}}">
+        {{if .CoverID}}
+        <img class="vault-album-cover" src="/vault/thumb/{{.CoverID}}" alt="" loading="lazy">
+        {{else}}
+        <span class="vault-album-cover vault-album-empty" aria-hidden="true"></span>
+        {{end}}
+        <span class="vault-album-meta">
+          <strong class="vault-album-name">{{.Name}}</strong>
+          <span class="small muted">{{quantity .ItemCount "item"}}</span>
+        </span>
+      </a>
+      <div class="vault-album-actions">
+        {{if .ItemCount}}<a class="small" href="/vault/albums/{{.ID}}/download">Download (.zip)</a>{{end}}
+        <details class="vault-item-edit">
+          <summary class="small">Manage</summary>
+          <form method="post" action="/vault/albums/{{.ID}}/rename" class="vault-inline-form">
+            <label class="small" for="vault-rename-{{.ID}}">Rename</label>
+            <input type="text" id="vault-rename-{{.ID}}" name="name" value="{{.Name}}" required>
+            <button type="submit">Save</button>
+          </form>
+          <form method="post" action="/vault/albums/{{.ID}}/delete"
+                data-confirm="Delete vault album {{.Name}}? Encrypted items inside it will be kept.">
+            <button type="submit" class="btn-link small error">Delete album</button>
+          </form>
+        </details>
+      </div>
+    </div>
+    {{end}}
+  </div>
+  {{else}}
+  <p class="small muted">No vault albums yet. Group encrypted items into albums without leaking album names to disk.</p>
+  {{end}}
+  {{if .AlbumID}}
+  <p class="banner" role="status">
+    Showing album <strong>{{.AlbumName}}</strong>.
+    <a href="/vault/albums/{{.AlbumID}}/download">Download album (.zip)</a> ·
+    <a href="/vault">Show all items</a>
+  </p>
+  {{end}}
+</section>
+
+<section class="card vault-card">
+  <h2>Upload to vault</h2>
+  <p class="muted small">
+    Uploads stream directly into chunked <code>XChaCha20-Poly1305</code> encryption without
+    writing plaintext temporary files to disk.
+  </p>
+  <form method="post" action="/vault/upload" enctype="multipart/form-data" class="vault-form vault-form-wide" data-dropzone-form>
+    <div class="vault-form-row">
+      {{if .Albums}}
+      <p class="vault-field">
+        <label for="vault-upload-album">Album (optional)</label>
+        <select id="vault-upload-album" name="album_id">
+          <option value="">No album</option>
+          {{range .Albums}}
+          <option value="{{.ID}}"{{if .Active}} selected{{end}}>{{.Name}}</option>
+          {{end}}
+        </select>
+      </p>
+      {{end}}
+      <p class="vault-field">
+        <label for="vault-upload-notes">Notes (optional)</label>
+        <input type="text" id="vault-upload-notes" name="notes" placeholder="context for this upload">
+      </p>
+      <p class="vault-field">
+        <label for="vault-upload-tags">Tags (optional, comma-separated)</label>
+        <input type="text" id="vault-upload-tags" name="tags" placeholder="scans, personal">
+      </p>
+    </div>
+    <div class="dropzone" data-dropzone>
+      <input type="file" id="vault-upload-files" name="files" class="dropzone-input" multiple required>
+      <label for="vault-upload-files" class="dropzone-area">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span class="dropzone-title">Drop photos, videos, or files here</span>
+        <span class="dropzone-hint">or tap to choose multiple files — encrypted as they upload</span>
+      </label>
+      <ul class="dropzone-list" data-dropzone-list hidden></ul>
+      <div class="dropzone-meta" data-dropzone-meta hidden>
+        <span class="small muted" data-dropzone-summary></span>
+        <button type="button" class="btn-link small" data-dropzone-clear>Clear all</button>
+      </div>
+      <div class="dropzone-progress" data-dropzone-progress hidden>
+        <div class="dropzone-bar"><span data-dropzone-bar-fill></span></div>
+        <p class="small muted" data-dropzone-status aria-live="polite"></p>
+      </div>
+      <p class="banner danger dropzone-error" data-dropzone-error role="alert" hidden></p>
+    </div>
+    <div class="actions">
+      <button type="submit" class="primary" data-loading-text="Encrypting &amp; uploading…">Encrypt and add</button>
+    </div>
+  </form>
+</section>
+
+{{if .ItemCount}}
+<div class="vault-toolbar">
+  <nav class="vault-tabs" aria-label="Vault item type">
+    <a class="vault-tab" href="/vault?kind=all{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "all"}} aria-current="true"{{end}}>All</a>
+    <a class="vault-tab" href="/vault?kind=photo{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "photo"}} aria-current="true"{{end}}>Photos</a>
+    <a class="vault-tab" href="/vault?kind=video{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "video"}} aria-current="true"{{end}}>Videos</a>
+    <a class="vault-tab" href="/vault?kind=file{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "file"}} aria-current="true"{{end}}>Files</a>
+  </nav>
+  <form method="get" action="/vault" class="vault-filters" role="search">
+    {{if .AlbumID}}<input type="hidden" name="album" value="{{.AlbumID}}">{{end}}
+    <input type="hidden" name="kind" value="{{.Kind}}">
+    <label class="sr-only" for="vault-filter-q">Search vault</label>
+    <input type="search" id="vault-filter-q" name="q" value="{{.Query}}" placeholder="Filter by filename, note, or tag">
+    {{if .AvailableTag}}
+    <label class="sr-only" for="vault-filter-tag">Tag</label>
+    <select id="vault-filter-tag" name="tag">
+      <option value="">All tags</option>
+      {{range .AvailableTag}}
+      <option value="{{.}}"{{if eq $.Data.Tag .}} selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+    {{end}}
+    <button type="submit">Filter</button>
+    {{if or .Query (ne .Kind "all") .Tag}}<a href="/vault{{if .AlbumID}}?album={{urlquery .AlbumID}}{{end}}" class="small">Clear</a>{{end}}
+  </form>
+</div>
+{{end}}
+
+{{if .Media}}
+<section class="vault-section">
+  <h2>Photos &amp; videos</h2>
+  <div class="vault-grid" id="vault-grid">
+    {{range .Media}}
+    <figure class="vault-cell" data-id="{{.ID}}" data-filename="{{.Filename}}" data-mime="{{.MIME}}"
+            data-kind="{{.Kind}}" data-size="{{.SizeLabel}}" data-date="{{.DateLabel}}"
+            data-notes="{{.Notes}}" data-tags="{{.TagsCSV}}">
+      <button type="button" class="vault-open" data-vault-open
+              aria-label="Preview {{.Filename}}">
+        {{if .HasThumb}}
+        <img class="vault-thumb" src="/vault/thumb/{{.ID}}" alt="{{.Filename}}" loading="lazy">
+        {{else}}
+        <span class="vault-placeholder" aria-hidden="true">{{if .IsVideo}}▶{{else}}IMG{{end}}</span>
+        {{end}}
+        <span class="vault-kind">{{if .IsVideo}}▶ Video{{else}}Photo{{end}}</span>
+      </button>
+      <figcaption class="vault-caption">
+        <span class="vault-filename">{{.Filename}}</span>
+        <span class="small muted">{{.DateLabel}} · {{.SizeLabel}}{{if .FromLib}} · from library{{end}}</span>
+        {{if .Notes}}<span class="small vault-notes">{{.Notes}}</span>{{end}}
+        {{if .Tags}}
+        <span class="vault-tags">
+          {{range .Tags}}<a class="vault-tag" href="/vault?tag={{urlquery .}}">{{.}}</a>{{end}}
+        </span>
+        {{end}}
+        <span class="vault-cell-actions">
+          <a href="/vault/file/{{.ID}}?download=1" class="small">Download</a>
+          <details class="vault-item-edit">
+            <summary class="small">Edit</summary>
+            <form method="post" action="/vault/item/{{.ID}}/meta" class="vault-inline-form">
+              {{$item := .}}
+              <label for="notes-{{.ID}}" class="small">Notes</label>
+              <input type="text" id="notes-{{.ID}}" name="notes" value="{{.Notes}}">
+              <label for="tags-{{.ID}}" class="small">Tags</label>
+              <input type="text" id="tags-{{.ID}}" name="tags" value="{{.TagsCSV}}" placeholder="comma-separated">
+              {{if $.Data.Albums}}
+              <input type="hidden" name="albums_present" value="1">
+              <fieldset class="vault-album-checks">
+                <legend class="small">Albums</legend>
+                {{range $.Data.Albums}}
+                <label class="small vault-album-check">
+                  <input type="checkbox" name="album_ids" value="{{.ID}}"{{if has $item.AlbumIDs .ID}} checked{{end}}>
+                  {{.Name}}
+                </label>
+                {{end}}
+              </fieldset>
+              {{end}}
+              <button type="submit">Save</button>
+            </form>
+          </details>
+          <form method="post" action="/vault/item/{{.ID}}/delete"
+                data-confirm="Permanently delete {{.Filename}} from the vault? This cannot be undone.">
+            {{if .FromLib}}
+            <label class="small vault-unexclude">
+              <input type="checkbox" name="unexclude" value="1">
+              Allow re-sync
+            </label>
+            {{end}}
+            <button type="submit" class="btn-link small error">Delete</button>
+          </form>
+        </span>
+      </figcaption>
+    </figure>
+    {{end}}
+  </div>
+</section>
+{{end}}
+
+{{if .Files}}
+<section class="vault-section">
+  <h2>Files &amp; documents</h2>
+  <ul class="vault-files">
+    {{range .Files}}
+    <li class="vault-file card">
+      <div class="vault-file-head">
+        <div class="vault-file-lead">
+          <span class="vault-file-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </span>
+          <div>
+            <strong class="vault-file-name wrap">{{.Filename}}</strong>
+            <p class="small muted">
+              {{.MIME}} · {{.SizeLabel}} · added {{.AddedLabel}}
+              {{if .FromLib}} · from library{{end}}
+            </p>
+            {{if .Notes}}<p class="small">{{.Notes}}</p>{{end}}
+            {{if .Tags}}
+            <p class="vault-tags">
+              {{range .Tags}}<a class="vault-tag" href="/vault?tag={{urlquery .}}">{{.}}</a>{{end}}
+            </p>
+            {{end}}
+          </div>
+        </div>
+        <div class="vault-file-actions">
+          <a class="btn" href="/vault/file/{{.ID}}?download=1">Download</a>
+          <form method="post" action="/vault/item/{{.ID}}/delete"
+                data-confirm="Permanently delete {{.Filename}} from the vault? This cannot be undone.">
+            {{if .FromLib}}
+            <label class="small vault-unexclude">
+              <input type="checkbox" name="unexclude" value="1">
+              Allow re-sync
+            </label>
+            {{end}}
+            <button type="submit" class="error">Delete</button>
+          </form>
+        </div>
+      </div>
+      <details class="vault-item-edit">
+        <summary class="small">Edit notes &amp; tags</summary>
+        <form method="post" action="/vault/item/{{.ID}}/meta" class="vault-inline-form">
+          {{$item := .}}
+          <label for="notes-{{.ID}}" class="small">Notes</label>
+          <input type="text" id="notes-{{.ID}}" name="notes" value="{{.Notes}}">
+          <label for="tags-{{.ID}}" class="small">Tags</label>
+          <input type="text" id="tags-{{.ID}}" name="tags" value="{{.TagsCSV}}" placeholder="comma-separated">
+          {{if $.Data.Albums}}
+          <input type="hidden" name="albums_present" value="1">
+          <fieldset class="vault-album-checks">
+            <legend class="small">Albums</legend>
+            {{range $.Data.Albums}}
+            <label class="small vault-album-check">
+              <input type="checkbox" name="album_ids" value="{{.ID}}"{{if has $item.AlbumIDs .ID}} checked{{end}}>
+              {{.Name}}
+            </label>
+            {{end}}
+          </fieldset>
+          {{end}}
+          <button type="submit">Save</button>
+        </form>
+      </details>
+    </li>
+    {{end}}
+  </ul>
+</section>
+{{end}}
+
+{{if and (not .Media) (not .Files)}}
+<section class="empty">
+  {{if .ItemCount}}
+  <p>No vault items match the current filter.</p>
+  <p><a href="/vault">Show all items</a></p>
+  {{else}}
+  <p>Your vault is unlocked and empty. Upload files above, or open a backed-up photo and choose Vault.</p>
+  {{end}}
+</section>
+{{end}}
+
+{{with .VerifyReport}}
+<section class="card vault-card">
+  <h2>Integrity check report</h2>
+  {{template "vault-verify-report" .}}
+</section>
+{{end}}
+
+<section class="card vault-card">
+  <details class="vault-details">
+    <summary>Vault security &amp; maintenance</summary>
+    <p class="small muted">
+      Cipher suite: <code>MLKEM1024-P384</code> + <code>XChaCha20-Poly1305</code> + <code>Argon2id</code>
+      {{if .VaultIDShort}} · ID <code>{{.VaultIDShort}}…</code>{{end}}
+      · directory <code class="wrap">{{.VaultDir}}</code>.
+    </p>
+
+    <h3>Change passphrase</h3>
+    <form method="post" action="/vault/passwd" class="vault-form" data-loading-form>
+      <p class="vault-field">
+        <label for="vault-old-passphrase">Current passphrase</label>
+        <input type="password" id="vault-old-passphrase" name="old_passphrase"
+               autocomplete="current-password" required>
+      </p>
+      <p class="vault-field">
+        <label for="vault-new-passphrase">New passphrase</label>
+        <input type="password" id="vault-new-passphrase" name="new_passphrase" minlength="12"
+               autocomplete="new-password" required>
+      </p>
+      <p class="vault-field">
+        <label for="vault-new-confirm">Confirm new passphrase</label>
+        <input type="password" id="vault-new-confirm" name="confirm" minlength="12"
+               autocomplete="new-password" required>
+      </p>
+      <div class="actions">
+        <button type="submit" data-loading-text="Updating passphrase…">Change passphrase</button>
+      </div>
+    </form>
+
+    <h3>Rotate offline recovery key</h3>
+    <p class="small muted">
+      Creates a new 56-character Crockford Base32 recovery key and immediately invalidates the old
+      one. You will need to confirm saving the new key.
+    </p>
+    <form method="post" action="/vault/rotate-recovery" class="vault-form" data-loading-form>
+      <p class="vault-field">
+        <label for="vault-rotate-passphrase">Current passphrase</label>
+        <input type="password" id="vault-rotate-passphrase" name="passphrase"
+               autocomplete="current-password" required>
+      </p>
+      <div class="actions">
+        <button type="submit" data-loading-text="Rotating key…">Rotate recovery key</button>
+      </div>
+    </form>
+
+    <h3>Deep integrity check</h3>
+    <p class="small muted">
+      Decrypts and authenticates every metadata box, thumbnail, body chunk, footer, and SHA-256
+      digest across all stored items.
+    </p>
+    <form method="post" action="/vault/verify" data-loading-form>
+      <button type="submit" data-loading-text="Verifying…">Run deep integrity check</button>
+    </form>
+  </details>
+</section>
+{{end}}
+
+{{end}}
+<script src="{{asset "/static/vault.js"}}" defer></script>
+{{end}}
+
+{{define "vault-verify-report"}}
+{{if .}}
+<div class="vault-verify-result">
+  <p class="state {{if .OK}}ok{{else}}bad{{end}}">
+    {{if .OK}}
+      All checks passed
+    {{else}}
+      {{quantity (len .Issues) "issue"}} found
+    {{end}}
+    <span class="small muted">
+      · {{if .Deep}}deep check{{else}}locked check{{end}}
+      · {{quantity .CheckedFiles "file"}} checked
+      {{if .Deep}}· {{quantity .CheckedItems "indexed item"}}{{end}}
+    </span>
+  </p>
+  {{if .Issues}}
+  <table class="kv">
+    {{range .Issues}}
+    <tr>
+      <th>{{if .ItemID}}<code>{{.ItemID}}</code>{{else}}<span class="wrap">{{.Path}}</span>{{end}}</th>
+      <td class="error">{{.Reason}}</td>
+    </tr>
+    {{end}}
+  </table>
+  {{end}}
+</div>
+{{end}}
+{{end}}

@@ -28,6 +28,7 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
+	s.LockAllVaults()
 	go s.stopForRestart()
 }
 

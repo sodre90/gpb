@@ -21,7 +21,7 @@ Two suites are skipped by default because they want a real Chrome:
 
 ```bash
 GPB_SCREENSHOTS=1 go test ./internal/web/ -run Screenshots      # redraw docs/*.png
-GPB_BROWSER=1 go test ./internal/web/ -run 'Viewer|AlbumsPage|Timeline'  # questions no rendered HTML answers
+GPB_BROWSER=1 go test ./internal/web/ -run 'Viewer|AlbumsPage|Timeline|Mobile'  # questions no rendered HTML answers
 ```
 
 Running it without a container:
@@ -38,7 +38,7 @@ Go 1.26.12 or later. `GPB_DATA_DIR`, `GPB_PHOTOS_DIR`, `GPB_CHROME_PATH`, `GPB_N
 ## Layout
 
 ```
-cmd/gpb/                 daemon | status | passwd | albums | follow | unfollow | sync | links | verify | duplicates | probe
+cmd/gpb/                 daemon | status | passwd | albums | follow | unfollow | sync | links | verify | duplicates | probe | vault
 internal/auth/           chromedp warmup, session export, headful re-auth stack
 internal/config/         config.toml: defaults, validation, the password hash
 internal/gphotos/        the batchexecute protocol: listings, downloads, thumbnails
@@ -47,6 +47,7 @@ internal/syncer/         the backup run itself — listing, download, resume, re
 internal/engine/         assembling a run: warm the profile, harvest the session, wire the syncer
 internal/links/          <photos>/albums/, the symlink view of the pool
 internal/thumbs/         thumbnail fetch and disk cache
+internal/vault/          post-quantum encrypted vault (HPKE MLKEM1024-P384, Argon2id, AEAD)
 internal/geo/            where a file says it was taken, read from its own metadata
 internal/places/         a place name to a box on the map, via a Nominatim server
 internal/web/            every page, its templates and its stylesheet

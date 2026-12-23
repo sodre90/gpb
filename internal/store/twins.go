@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 )
 
@@ -72,9 +73,9 @@ func (s *Store) WrittenOffTwins() ([]Twin, error) {
 }
 
 // Forget removes an item's row, and the album memberships and selection that point at it,
-// as one. It is the only way a row leaves media_items, and the duplicates command is the only
-// caller: the photograph the row recorded is still recorded under the key of the copy that
-// stays, so nothing about the library is forgotten with it.
+// as one. It is the only way a row leaves media_items. The duplicates command calls it for a
+// photograph still recorded under the key of the copy that stays, and the vault for one it
+// holds the sealed copy of.
 func (s *Store) Forget(mediaKey string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -82,6 +83,9 @@ func (s *Store) Forget(mediaKey string) error {
 	}
 	defer tx.Rollback()
 
+	if err := takeOffLocalAlbumCounts(tx, mediaKey); err != nil {
+		return fmt.Errorf("forgetting an item: %w", err)
+	}
 	for _, table := range []string{"album_items", "media_selection", "media_items"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE media_key = ?`, mediaKey); err != nil {
 			return fmt.Errorf("forgetting an item: %w", err)
@@ -91,4 +95,13 @@ func (s *Store) Forget(mediaKey string) error {
 		return fmt.Errorf("forgetting an item: %w", err)
 	}
 	return nil
+}
+
+// takeOffLocalAlbumCounts lowers the count of every local album holding the item. Google's own
+// albums are left alone: their count is what Google last said, and the next listing says it again.
+func takeOffLocalAlbumCounts(tx *sql.Tx, mediaKey string) error {
+	_, err := tx.Exec(`
+		UPDATE albums SET item_count = item_count - 1
+		WHERE kind = 'local' AND id IN (SELECT album_id FROM album_items WHERE media_key = ?)`, mediaKey)
+	return err
 }

@@ -275,3 +275,24 @@ func TestAnEmptyResponseIsRefused(t *testing.T) {
 		t.Error("an empty thumbnail reached the disk")
 	}
 }
+
+func TestDeleteRemovesCachedThumbnailAndIgnoresMissing(t *testing.T) {
+	cache := newCache(t, 1<<20)
+	source := &fakeSource{body: "jpeg-bytes"}
+
+	if _, err := cache.Get(t.Context(), "AF1QipDel", "https://example/thumb", source); err != nil {
+		t.Fatalf("caching: %v", err)
+	}
+	if err := cache.Delete("AF1QipDel"); err != nil {
+		t.Fatalf("Delete existing: %v", err)
+	}
+	if _, err := os.Stat(cache.pathFor("AF1QipDel")); !os.IsNotExist(err) {
+		t.Errorf("deleted thumbnail still exists: %v", err)
+	}
+	if err := cache.Delete("AF1QipDel"); err != nil {
+		t.Fatalf("Delete missing: %v", err)
+	}
+	if err := cache.Delete(""); err != nil {
+		t.Fatalf("Delete empty key: %v", err)
+	}
+}

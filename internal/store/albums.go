@@ -2,8 +2,12 @@ package store
 
 import (
 	"cmp"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -44,7 +48,24 @@ const (
 	AlbumShared  AlbumKind = "shared"
 	AlbumBundle  AlbumKind = "bundle"
 	AlbumLibrary AlbumKind = "library"
+	AlbumLocal   AlbumKind = "local"
 )
+
+// LocalPrefix prefixes every ID and media key created locally rather than discovered in Google Photos.
+const LocalPrefix = "local:"
+
+// IsLocalKey reports whether key identifies a local-only album or media item.
+func IsLocalKey(key string) bool {
+	return strings.HasPrefix(key, LocalPrefix)
+}
+
+func randomLocalHex(numBytes int) (string, error) {
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
 
 // LibraryID names the row standing for the whole account. It is a word rather than an empty
 // string because "" already means "no album covers this item" everywhere else in this store.
@@ -116,9 +137,23 @@ func (s *Store) UpsertAlbum(album Album, seenAt time.Time) error {
 	return nil
 }
 
+// ErrLocalAlbumSyncMode is returned when a caller attempts to change Google sync mode on a local-only album.
+var ErrLocalAlbumSyncMode = errors.New("local albums cannot change Google sync mode")
+
 func (s *Store) SetAlbumSyncMode(albumID string, mode SyncMode) error {
 	if !mode.valid() {
 		return fmt.Errorf("unknown sync mode %q", mode)
+	}
+
+	var kind string
+	if err := s.db.QueryRow(`SELECT kind FROM albums WHERE id = ?`, albumID).Scan(&kind); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("no such album: %s", albumID)
+		}
+		return fmt.Errorf("checking album kind: %w", err)
+	}
+	if AlbumKind(kind) == AlbumLocal {
+		return ErrLocalAlbumSyncMode
 	}
 
 	result, err := s.db.Exec(`UPDATE albums SET sync_mode = ? WHERE id = ?`, string(mode), albumID)
@@ -200,6 +235,188 @@ func (s *Store) MarkAlbumSynced(albumID string, at time.Time) error {
 	return err
 }
 
+// AlbumsByCoverURL returns the IDs of albums currently using coverURL as their cover.
+func (s *Store) AlbumsByCoverURL(coverURL string) ([]string, error) {
+	if coverURL == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT id FROM albums WHERE cover_url = ? ORDER BY id`, coverURL)
+	if err != nil {
+		return nil, fmt.Errorf("finding albums by cover URL: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning album id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ClearAlbumCover clears an album's cover URL so cached cover thumbnails are not kept
+// pointing at an item that was moved into the vault.
+func (s *Store) ClearAlbumCover(albumID string) error {
+	if _, err := s.db.Exec(`UPDATE albums SET cover_url = '' WHERE id = ?`, albumID); err != nil {
+		return fmt.Errorf("clearing album cover: %w", err)
+	}
+	return nil
+}
+
+// CreateLocalAlbum creates a local-only album that is never sent to Google Photos.
+func (s *Store) CreateLocalAlbum(title string, now time.Time) (Album, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return Album{}, fmt.Errorf("album title cannot be empty")
+	}
+	suffix, err := randomLocalHex(8)
+	if err != nil {
+		return Album{}, fmt.Errorf("generating local album id: %w", err)
+	}
+	id := LocalPrefix + suffix
+	stamp := formatTime(now)
+	_, err = s.db.Exec(`
+		INSERT INTO albums (id, title, item_count, sync_mode, created_at, kind,
+			cover_url, owner_name, owner_is_account, first_seen_at, last_seen_at)
+		VALUES (?, ?, 0, ?, ?, ?, '', '', 1, ?, ?)`,
+		id, title, string(SyncAll), stamp, string(AlbumLocal), stamp, stamp)
+	if err != nil {
+		return Album{}, fmt.Errorf("creating local album: %w", err)
+	}
+	return s.Album(id)
+}
+
+// RenameLocalAlbum renames a local-only album. Google albums are refused.
+func (s *Store) RenameLocalAlbum(id, title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return fmt.Errorf("album title cannot be empty")
+	}
+	result, err := s.db.Exec(`UPDATE albums SET title = ? WHERE id = ? AND kind = ?`,
+		title, id, string(AlbumLocal))
+	if err != nil {
+		return fmt.Errorf("renaming local album: %w", err)
+	}
+	return requireOneLocalRow(result, id)
+}
+
+// DeleteLocalAlbum removes a local-only album and its membership links without deleting any
+// backed-up media items.
+func (s *Store) DeleteLocalAlbum(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("deleting local album: %w", err)
+	}
+	defer tx.Rollback()
+
+	var kind string
+	if err := tx.QueryRow(`SELECT kind FROM albums WHERE id = ?`, id).Scan(&kind); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("no such album: %s", id)
+		}
+		return fmt.Errorf("checking album kind: %w", err)
+	}
+	if AlbumKind(kind) != AlbumLocal {
+		return fmt.Errorf("album %s is not a local album", id)
+	}
+	if _, err := tx.Exec(`DELETE FROM album_items WHERE album_id = ?`, id); err != nil {
+		return fmt.Errorf("clearing local album links: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM albums WHERE id = ? AND kind = ?`, id, string(AlbumLocal)); err != nil {
+		return fmt.Errorf("deleting local album row: %w", err)
+	}
+	return tx.Commit()
+}
+
+// AddItemToLocalAlbum links an existing media item into a local-only album and refreshes item_count.
+func (s *Store) AddItemToLocalAlbum(albumID, mediaKey string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("adding item to local album: %w", err)
+	}
+	defer tx.Rollback()
+
+	var kind string
+	if err := tx.QueryRow(`SELECT kind FROM albums WHERE id = ?`, albumID).Scan(&kind); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("no such album: %s", albumID)
+		}
+		return fmt.Errorf("checking album kind: %w", err)
+	}
+	if AlbumKind(kind) != AlbumLocal {
+		return fmt.Errorf("album %s is not a local album", albumID)
+	}
+	if _, err := tx.Exec(`INSERT INTO album_items (album_id, media_key) VALUES (?, ?)
+		ON CONFLICT(album_id, media_key) DO NOTHING`, albumID, mediaKey); err != nil {
+		return fmt.Errorf("linking item to local album: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE albums SET item_count = (SELECT COUNT(*) FROM album_items WHERE album_id = ?) WHERE id = ?`,
+		albumID, albumID); err != nil {
+		return fmt.Errorf("updating local album count: %w", err)
+	}
+	return tx.Commit()
+}
+
+// RemoveItemFromLocalAlbum unlinks an item from a local-only album and refreshes item_count.
+func (s *Store) RemoveItemFromLocalAlbum(albumID, mediaKey string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("removing item from local album: %w", err)
+	}
+	defer tx.Rollback()
+
+	var kind string
+	if err := tx.QueryRow(`SELECT kind FROM albums WHERE id = ?`, albumID).Scan(&kind); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("no such album: %s", albumID)
+		}
+		return fmt.Errorf("checking album kind: %w", err)
+	}
+	if AlbumKind(kind) != AlbumLocal {
+		return fmt.Errorf("album %s is not a local album", albumID)
+	}
+	if _, err := tx.Exec(`DELETE FROM album_items WHERE album_id = ? AND media_key = ?`, albumID, mediaKey); err != nil {
+		return fmt.Errorf("unlinking item from local album: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE albums SET item_count = (SELECT COUNT(*) FROM album_items WHERE album_id = ?) WHERE id = ?`,
+		albumID, albumID); err != nil {
+		return fmt.Errorf("updating local album count: %w", err)
+	}
+	return tx.Commit()
+}
+
+// FirstDownloadedInAlbum returns the newest downloaded item in albumID so local albums without a
+// Google CoverURL get an automatic cover thumbnail.
+func (s *Store) FirstDownloadedInAlbum(albumID string) (MediaItem, bool, error) {
+	items, err := s.queryItems(`
+		SELECT `+itemColumns+` FROM media_items
+		WHERE state = ? AND local_path IS NOT NULL AND local_path != ''
+		  AND media_key IN (SELECT media_key FROM album_items WHERE album_id = ?)
+		ORDER BY captured_at DESC, downloaded_at DESC, media_key DESC
+		LIMIT 1`, string(StateDone), albumID)
+	if err != nil {
+		return MediaItem{}, false, err
+	}
+	if len(items) == 0 {
+		return MediaItem{}, false, nil
+	}
+	return items[0], true, nil
+}
+
+func requireOneLocalRow(result sql.Result, id string) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return fmt.Errorf("album %s is not a local album or does not exist", id)
+	}
+	return nil
+}
+
 func (s *Store) Albums() ([]Album, error) {
 	return s.queryAlbums(`SELECT ` + albumColumns + ` FROM albums ORDER BY title, id`)
 }
@@ -262,7 +479,7 @@ func (s *Store) BackupSet() (BackupSet, error) {
 
 	err := s.db.QueryRow(`
 		SELECT COUNT(*), COALESCE(SUM(item_count), 0)
-		FROM albums WHERE sync_mode != 'none' AND id != ?`, LibraryID).Scan(&set.Albums, &set.Expected)
+		FROM albums WHERE sync_mode != 'none' AND kind != 'local' AND id != ?`, LibraryID).Scan(&set.Albums, &set.Expected)
 	if err != nil {
 		return BackupSet{}, fmt.Errorf("counting the albums under backup: %w", err)
 	}

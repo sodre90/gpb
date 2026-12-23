@@ -27,7 +27,8 @@ type photosView struct {
 	Search   placeSearch
 	// Located is how far the sweep reading each file for its place has got. Until it has
 	// finished, a search is over part of the library, and the page has to say so.
-	Located store.LocationProgress
+	Located    store.LocationProgress
+	VaultReady bool
 }
 
 func (s *Server) handlePhotos(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +45,7 @@ func (s *Server) handlePhotos(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := s.page(r, "Photos")
+	view.VaultReady = s.vaultReadyForRequest(r)
 	data.Data = view
 	render(w, http.StatusOK, "photos", data)
 }

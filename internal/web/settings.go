@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gpb/internal/config"
+	"gpb/internal/engine"
 )
 
 // settingsView holds the file's values as text, because that is what the form round-trips. The
@@ -54,6 +55,11 @@ type settingsView struct {
 	// before rather than after.
 	CanRestart bool
 	Activity   string
+
+	VaultDir             string
+	VaultInitialized     bool
+	VaultAutoLock        string
+	VaultAllowHTTPUnlock bool
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +123,13 @@ func settingsViewOf(cfg config.Config) settingsView {
 		ExternalURL:     cfg.Web.ExternalURL,
 		Scheme:          cfg.Web.TLS.Scheme(),
 		CanRestart:      supervised(),
+
+		VaultDir:             cfg.VaultDir(),
+		VaultAutoLock:        humanDuration(cfg.Vault.AutoLock.Duration),
+		VaultAllowHTTPUnlock: cfg.Vault.AllowHTTPUnlock,
 	}
+	v, _, _ := engine.VaultFor(cfg)
+	view.VaultInitialized = v.Initialized()
 	view.TLSExpires, view.TLSProblem = certificateStanding(cfg)
 	view.TLSSchemeMismatch = schemeMismatch(cfg)
 	return view
@@ -274,6 +286,14 @@ func applySettings(cfg config.Config, r *http.Request) (config.Config, error) {
 	// After the password field rather than before it: a whole URL pasted into the address is the
 	// more recent statement of what the credentials are.
 	cfg.MQTT = cfg.MQTT.WithoutBrokerUserinfo()
+
+	if rawAutoLock := strings.TrimSpace(r.FormValue("vault_auto_lock")); rawAutoLock != "" {
+		autoLock, err := time.ParseDuration(rawAutoLock)
+		if err != nil {
+			return cfg, fmt.Errorf("the vault auto-lock time must be a duration such as 15m")
+		}
+		cfg.Vault.AutoLock = config.Duration{Duration: autoLock}
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return cfg, err

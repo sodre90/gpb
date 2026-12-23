@@ -242,3 +242,34 @@ func TestTheTopBarMatchesTheGroupingTheToggleJustAskedFor(t *testing.T) {
 		}
 	}
 }
+
+// The top bar picks each icon by page, and the Albums link carries a query the others do not.
+func TestTheAlbumsLinkKeepsItsOwnIconWhateverGroupingItCarries(t *testing.T) {
+	server, _ := testServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/albums?group=none", nil)
+	for _, item := range server.nav("/albums", 0, request) {
+		if item.Label != "Albums" {
+			continue
+		}
+		if item.Page != albumsPath || item.Href != "/albums?group=none" {
+			t.Errorf("Albums item has page %q and link %q", item.Page, item.Href)
+		}
+		return
+	}
+	t.Error("the top bar has no Albums item")
+}
+
+func TestThePhoneTabBarOpensAlbumsInTheRememberedGrouping(t *testing.T) {
+	server, _ := testServer(t)
+	handler := server.Handler()
+	cookie := login(t, handler)
+
+	request := httptest.NewRequest(http.MethodGet, "/photos", nil)
+	request.AddCookie(cookie)
+	request.AddCookie(&http.Cookie{Name: groupingCookie, Value: ungrouped})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if body := recorder.Body.String(); !strings.Contains(body, `class="tabbar-item" href="/albums?group=none"`) {
+		t.Error("the tab bar opens Albums without the grouping this browser chose")
+	}
+}

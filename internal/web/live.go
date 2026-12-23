@@ -264,7 +264,7 @@ func (s *Server) watchForChanges(ctx context.Context) {
 }
 
 func (s *Server) handleLiveOverview(w http.ResponseWriter, r *http.Request) {
-	view, err := s.overviewView()
+	view, err := s.overviewView(sessionIDFrom(r))
 	if err != nil {
 		log.Printf("web: building the overview: %v", err)
 		http.Error(w, "the overview is unavailable", http.StatusInternalServerError)
@@ -313,6 +313,7 @@ func (s *Server) handleLiveAlbumListing(w http.ResponseWriter, r *http.Request) 
 
 	view.Activity = s.runs.Activity()
 	view.Running = view.Activity != ""
+	view.VaultReady = s.vaultReadyForRequest(r)
 	writeFragment(w, "album", "albumlisting", view)
 }
 
@@ -320,10 +321,13 @@ func (s *Server) handleLiveAlbumListing(w http.ResponseWriter, r *http.Request) 
 // is a child of the link that describes it to a screen reader and the two have to change together.
 func (s *Server) handleLiveNav(w http.ResponseWriter, r *http.Request) {
 	on := r.URL.Query().Get("on")
+	waiting := s.waitingForReview()
 	writeFragment(w, layoutHost, "navbar", pageData{
 		Authenticated: true,
-		Nav:           s.nav(on, r),
+		Nav:           s.nav(on, waiting, r),
 		NavSrc:        navSrc(on),
+		ActiveTab:     activeTabFor(on),
+		ReviewWaiting: waiting,
 	})
 }
 

@@ -24,3 +24,18 @@ captures/
 .beads-credential-key
 
 *.db
+
+# Android build artifacts and machine-local SDK path
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+
+# The key every published APK is signed with lives outside the repository; nothing shaped like
+# one belongs in it.
+*.jks
+*.keystore
+*.p12
+keystore.properties

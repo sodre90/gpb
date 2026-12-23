@@ -157,13 +157,20 @@ func (a albumRow) DisplayTitle() string {
 	return displayTitle(a.Title, a.Kind, a.Owner, a.OwnedByMe)
 }
 
-// Badge marks an album that is someone else's to change underneath the user. Bundles carry no
-// badge: they have a section of their own, and their title already says what they are.
+func (a albumRow) IsLocal() bool { return a.Kind == store.AlbumLocal }
+
+// Badge marks an album that is someone else's to change underneath the user, or a local-only
+// album that does not exist in Google Photos. Bundles carry no badge: they have a section of
+// their own, and their title already says what they are.
 func (a albumRow) Badge() string {
-	if a.Kind == store.AlbumShared {
+	switch a.Kind {
+	case store.AlbumShared:
 		return "shared with you"
+	case store.AlbumLocal:
+		return "local"
+	default:
+		return ""
 	}
-	return ""
 }
 
 // NothingPicked is the trap this row exists to make visible: an album set to "picked" with
@@ -187,6 +194,14 @@ func (s *Server) handleAlbumMode(w http.ResponseWriter, r *http.Request) {
 	inPlace := savingInPlace(r)
 
 	if err := s.store.SetAlbumSyncMode(albumID, mode); err != nil {
+		if errors.Is(err, store.ErrLocalAlbumSyncMode) {
+			if inPlace {
+				http.Error(w, "local albums cannot change Google sync mode", http.StatusBadRequest)
+				return
+			}
+			s.renderAlbums(w, r, http.StatusBadRequest, "Local albums cannot change Google sync mode.")
+			return
+		}
 		log.Printf("web: setting a sync mode: %v", err)
 		if inPlace {
 			http.Error(w, "that album could not be updated", http.StatusBadRequest)
@@ -339,6 +354,21 @@ func (s *Server) handleAlbumRefresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleLocalAlbumCreate(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.renderAlbums(w, r, http.StatusBadRequest, "The form could not be read.")
+		return
+	}
+	title := strings.TrimSpace(r.FormValue("title"))
+	album, err := s.store.CreateLocalAlbum(title, time.Now().UTC())
+	if err != nil {
+		s.renderAlbums(w, r, http.StatusBadRequest, "Could not create local album: "+err.Error())
+		return
+	}
+	s.relinkAlbums()
+	http.Redirect(w, r, "/album/"+url.PathEscape(album.ID)+"?notice="+url.QueryEscape("Local album created. Upload photos or videos below."), http.StatusSeeOther)
+}
+
 // handleSyncNow answers on the Activity page whatever happens, because that is where the thing
 // it started can be watched. The button exists on two pages; sending the user back to whichever
 // one they pressed it on would leave them looking at a list while the run they asked for is
@@ -441,7 +471,7 @@ func rowFor(album store.Album, stats store.AlbumStats, query string) albumRow {
 		Created:     humanDate(album.CreatedAt),
 		CreatedAt:   album.CreatedAt,
 		Kind:        album.Kind,
-		HasCover:    album.CoverURL != "",
+		HasCover:    album.CoverURL != "" || (album.Kind == store.AlbumLocal && stats.Done > 0),
 		Owner:       album.OwnerName,
 		OwnedByMe:   album.OwnerIsAccount,
 		Favourite:   album.Favourite,

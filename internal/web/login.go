@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gpb/internal/config"
+	"gpb/internal/vault"
 )
 
 func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +36,10 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) checkLoginPassword(r *http.Request) (code int, problem string, ok bool) {
+	return s.checkPassword(r, r.FormValue("password"))
+}
+
+func (s *Server) checkPassword(r *http.Request, password string) (code int, problem string, ok bool) {
 	s.guard.attempting.Lock()
 	defer s.guard.attempting.Unlock()
 
@@ -47,7 +52,14 @@ func (s *Server) checkLoginPassword(r *http.Request) (code int, problem string, 
 		return http.StatusServiceUnavailable, "No password is configured. Run `gpb passwd` on the server.", false
 	}
 
-	matched, err := config.VerifyPassword(hash, r.FormValue("password"))
+	var (
+		matched bool
+		err     error
+	)
+	_ = vault.WithArgon2Lock(func() error {
+		matched, err = config.VerifyPassword(hash, password)
+		return nil
+	})
 	if err != nil {
 		log.Printf("web: stored password hash is unusable: %v", err)
 		return http.StatusInternalServerError, "The stored password hash is unreadable. Run `gpb passwd` again.", false
@@ -91,6 +103,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.reauth.Stop("the session that started it logged out")
 	}
 
+	s.vaultSessions.lock(id)
 	s.sessions.destroy(id)
 	s.clearSessionCookie(w)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)

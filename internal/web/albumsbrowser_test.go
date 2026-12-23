@@ -99,6 +99,47 @@ func TestTheAlbumsPageStarsARowAndGoesOnFindingIt(t *testing.T) {
 // where that box's words do and fades while that box is off. Both are layout, which the HTML
 // alone cannot show. It fades rather than being disabled: a disabled box is left out of the form,
 // and saving with the nightly box off would quietly turn the weekly walk off with it.
+// A local album's row has no backup mode form, and the script wires every row in one pass: one row
+// it cannot read used to take the search box and every later row's saving down with it.
+func TestTheAlbumsPageKeepsItsControlsBesideALocalAlbum(t *testing.T) {
+	if os.Getenv("GPB_BROWSER") == "" {
+		t.Skip("set GPB_BROWSER=1 to drive a real browser")
+	}
+
+	server, _ := testServer(t)
+	seedAlbums(t, server, store.Album{ID: "alps", Title: "Alps"})
+	if _, err := server.store.CreateLocalAlbum("Printed scans", time.Now()); err != nil {
+		t.Fatalf("creating a local album: %v", err)
+	}
+	site := httptest.NewServer(server.Handler())
+	defer site.Close()
+
+	browser, done := openBrowser(t)
+	defer done()
+	logIn(t, browser, site.URL)
+
+	const starOnTheLocalAlbum = `tr[data-title="Printed scans"] .albums-star button`
+	var unsavedForms int
+	if err := chromedp.Run(browser,
+		chromedp.Navigate(site.URL+"/albums"),
+		chromedp.WaitVisible("table.albums tbody tr"),
+		chromedp.WaitVisible("#filterbox"),
+		chromedp.WaitVisible("#album-scope"),
+		// The script takes the Save button out of each row it has taken charge of.
+		chromedp.Evaluate(`document.querySelectorAll(".mode-form button[type=submit]").length`, &unsavedForms),
+		chromedp.Click(starOnTheLocalAlbum, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('`+starOnTheLocalAlbum+`').getAttribute("aria-pressed") === "true"`, nil,
+			chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Click(`[data-scope-filter="local"]`, chromedp.ByQuery),
+		chromedp.WaitNotVisible(`tr[data-title="Alps"]`, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("using the album list beside a local album: %v", err)
+	}
+	if unsavedForms != 0 {
+		t.Errorf("%d rows were left without in-place saving", unsavedForms)
+	}
+}
+
 func TestTheAlbumsPageHangsTheWeeklyWalkUnderTheBoxItQualifies(t *testing.T) {
 	if os.Getenv("GPB_BROWSER") == "" {
 		t.Skip("set GPB_BROWSER=1 to drive a real browser")

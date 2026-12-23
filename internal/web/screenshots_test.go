@@ -188,6 +188,7 @@ func inventALibrary(t *testing.T, server *Server) {
 	cfg.Schedule.SyncAt = "02:40"
 	cfg.Web.ExternalURL = "https://192.168.1.10:8090"
 	cfg.Web.TLS.Mode = config.TLSSelfSigned
+	cfg.Vault.Dir = "/photos/vault"
 	cfg.MQTT.Broker = "192.168.1.10"
 	cfg.MQTT.Username = "photos-sync"
 	cfg.MQTT.Password = "not-the-real-one"

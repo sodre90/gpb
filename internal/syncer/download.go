@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"gpb/internal/gphotos"
 	"gpb/internal/store"
 )
+
+var errExcludedByVault = errors.New("the item matches a file excluded by the vault")
 
 type downloaded struct {
 	Path     string
@@ -45,6 +48,19 @@ func (s *Syncer) fetch(ctx context.Context, item store.MediaItem, albumID string
 	}
 	if err != nil {
 		return downloaded{}, err
+	}
+
+	if s.isExcludedSHA256(result.SHA256) {
+		if removeErr := os.Remove(part); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return downloaded{}, fmt.Errorf("discarding an excluded partial: %w", removeErr)
+		}
+		if addErr := s.options.Exclusions.Add(item.MediaKey, ""); addErr != nil {
+			log.Printf("syncer: recording an excluded media key: %v", addErr)
+		}
+		if forgetErr := s.store.Forget(item.MediaKey); forgetErr != nil {
+			log.Printf("syncer: forgetting an excluded item: %v", forgetErr)
+		}
+		return downloaded{}, errExcludedByVault
 	}
 
 	final := poolPath(s.poolDir, withFilename(item, result.Filename))

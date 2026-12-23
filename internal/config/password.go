@@ -69,6 +69,9 @@ func decodePHC(encoded string) (salt, key []byte, params argonParams, err error)
 	if _, err := fmt.Sscanf(fields[3], "m=%d,t=%d,p=%d", &params.memory, &params.time, &params.threads); err != nil {
 		return nil, nil, params, ErrMalformedHash
 	}
+	if params.threads < 1 || params.time < 1 || params.memory < 1024 {
+		return nil, nil, params, ErrMalformedHash
+	}
 
 	if salt, err = base64.RawStdEncoding.DecodeString(fields[4]); err != nil {
 		return nil, nil, params, ErrMalformedHash

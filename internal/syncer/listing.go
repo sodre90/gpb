@@ -176,6 +176,9 @@ func (w albumWalk) result() listingResult {
 func (s *Syncer) walkAlbums(ctx context.Context, followed []store.Album, refresh albumRefresh) (albumWalk, error) {
 	walk := albumWalk{listingWasEmpty: refresh.recorded == 0}
 	for _, album := range followed {
+		if album.Kind == store.AlbumLocal {
+			continue
+		}
 		if album.LastSeenAt.Before(refresh.at) {
 			walk.unlisted = append(walk.unlisted, describeAlbum(album))
 			continue
@@ -270,8 +273,12 @@ func (s *Syncer) ListAlbum(ctx context.Context, albumID string) (int, error) {
 // contents will not decode, and it is only safe to do so because a listing that failed leaves
 // the album's links exactly as it found them.
 func (s *Syncer) listAlbum(ctx context.Context, albumID string) (int, error) {
+	if album, err := s.store.Album(albumID); err == nil && album.Kind == store.AlbumLocal {
+		return 0, nil
+	}
 	listedAt := time.Now()
 	listed := 0
+	wireListed := 0
 
 	members, err := s.store.AlbumMembers(albumID)
 	if err != nil {
@@ -291,6 +298,10 @@ func (s *Syncer) listAlbum(ctx context.Context, albumID string) (int, error) {
 		}
 
 		for _, item := range page.Items {
+			wireListed++
+			if s.isExcludedKey(item.MediaKey) {
+				continue
+			}
 			if err := s.store.UpsertItem(toStoreItem(item), listedAt); err != nil {
 				return listed, err
 			}
@@ -310,7 +321,7 @@ func (s *Syncer) listAlbum(ctx context.Context, albumID string) (int, error) {
 		}
 	}
 
-	if err := s.checkTheWalkAgreesWithGoogle(albumID, listed); err != nil {
+	if err := s.checkTheWalkAgreesWithGoogle(albumID, wireListed); err != nil {
 		return listed, err
 	}
 
@@ -408,6 +419,8 @@ func kindNoun(kind store.AlbumKind) string {
 		return "bundle of shared photos"
 	case store.AlbumLibrary:
 		return "library"
+	case store.AlbumLocal:
+		return "local album"
 	default:
 		return "album"
 	}

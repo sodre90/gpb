@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"gpb/internal/auth"
+	"gpb/internal/engine"
 	"gpb/internal/store"
 	"gpb/internal/syncer"
 )
@@ -17,8 +18,17 @@ type overviewView struct {
 	LastRun *runRow
 	Now     *nowCard
 	Session sessionCard
+	Vault   vaultCard
 	Waiting int
 	Running bool
+}
+
+// vaultCard reports only high-level vault state on the overview page — never IDs, counts, or any
+// metadata about what is stored inside.
+type vaultCard struct {
+	Initialized   bool
+	HeaderMissing bool
+	Unlocked      bool
 }
 
 // backupCard is what the user has actually asked to have, counted across the account. Empty and
@@ -101,7 +111,7 @@ type sessionCard struct {
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
-	view, err := s.overviewView()
+	view, err := s.overviewView(sessionIDFrom(r))
 	if err != nil {
 		log.Printf("web: building the overview: %v", err)
 		http.Error(w, "the overview is unavailable", http.StatusInternalServerError)
@@ -113,7 +123,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	render(w, http.StatusOK, "overview", data)
 }
 
-func (s *Server) overviewView() (overviewView, error) {
+func (s *Server) overviewView(sessionID string) (overviewView, error) {
 	set, err := s.store.BackupSet()
 	if err != nil {
 		return overviewView{}, err
@@ -121,6 +131,8 @@ func (s *Server) overviewView() (overviewView, error) {
 
 	separate, _ := s.runs.SeparateCopies()
 	status := s.auth.Status()
+	v, _, _ := engine.VaultFor(s.vaultConfig())
+	initialized := v.Initialized()
 	view := overviewView{
 		Backup:  s.roomLeft(backupCardFor(set, separate)),
 		Now:     s.nowCard(),
@@ -129,6 +141,11 @@ func (s *Server) overviewView() (overviewView, error) {
 			State:       status.State,
 			Healthy:     status.State == auth.StateOK,
 			LastSuccess: humanTime(status.LastSuccess),
+		},
+		Vault: vaultCard{
+			Initialized:   initialized,
+			HeaderMissing: !initialized && v.HeaderMissing(),
+			Unlocked:      initialized && s.vaultSessions.peekUnlocked(sessionID),
 		},
 	}
 	view.Running = view.Now != nil

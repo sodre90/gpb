@@ -1,0 +1,1260 @@
+package web
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"gpb/internal/config"
+	"gpb/internal/engine"
+	"gpb/internal/vault"
+)
+
+const (
+	minVaultPassphraseLength = 12
+	defaultVaultAutoLock     = 15 * time.Minute
+	maxVaultThumbUploadBytes = 20 << 20
+	maxVaultLibraryJSONBytes = 1 << 20
+)
+
+type vaultView struct {
+	State string // "blocked", "uninitialized", "missing_header", "locked", "unlocked"
+
+	VaultDir       string
+	VaultIDShort   string
+	BlobCount      int
+	InboxCount     int
+	QuarantineCnt  int
+	AutoLockLabel  string
+	LockoutMessage string
+
+	RecoveryKey      string
+	RecoverOpen      bool
+	ExpiresAt        string
+	RemainingSeconds int
+	RemainingLabel   string
+	ItemCount        int
+	Warnings         []string
+
+	Query        string
+	Kind         string
+	Tag          string
+	AlbumID      string
+	AlbumName    string
+	Albums       []vaultAlbumView
+	AvailableTag []string
+	Media        []vaultItemView
+	Files        []vaultItemView
+
+	VerifyReport *vaultVerifyView
+}
+
+type vaultAlbumView struct {
+	ID        string
+	Name      string
+	ItemCount int
+	CoverID   string
+	Active    bool
+}
+
+type vaultItemView struct {
+	ID         string
+	Filename   string
+	MIME       string
+	Kind       string
+	SizeLabel  string
+	AddedLabel string
+	DateLabel  string
+	Notes      string
+	Tags       []string
+	TagsCSV    string
+	AlbumIDs   []string
+	HasThumb   bool
+	IsPhoto    bool
+	IsVideo    bool
+	FromLib    bool
+}
+
+type vaultVerifyView struct {
+	Deep         bool
+	OK           bool
+	CheckedItems int
+	CheckedFiles int
+	Issues       []vault.VerifyIssue
+}
+
+func (s *Server) vaultConfig() config.Config {
+	cfg, err := config.Load(s.cfg.DataDir())
+	if err != nil {
+		log.Printf("web: re-reading the config for the vault: %v", err)
+		return s.cfg
+	}
+	return cfg
+}
+
+func (s *Server) vaultAutoLock(cfg config.Config) time.Duration {
+	if cfg.Vault.AutoLock.Duration >= time.Minute {
+		return cfg.Vault.AutoLock.Duration
+	}
+	return defaultVaultAutoLock
+}
+
+// vaultTransportAllowed refuses to accept passphrases, recovery keys, or decrypted vault media
+// over plain HTTP unless the operator explicitly opted in (for an external TLS reverse proxy) or
+// the request arrives directly from local loopback outside a container listening on a wildcard.
+func (s *Server) vaultTransportAllowed(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return s.vaultTransportAllowedWithConfig(r, s.vaultConfig())
+}
+
+func (s *Server) vaultTransportAllowedWithConfig(r *http.Request, cfg config.Config) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if cfg.Vault.AllowHTTPUnlock {
+		return true
+	}
+	return s.directLocalLoopback(r)
+}
+
+func (s *Server) directLocalLoopback(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	if r.Header.Get("X-Forwarded-For") != "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "http") {
+		return false
+	}
+	// Podman slirp4netns and Docker Desktop proxy external LAN traffic onto 127.0.0.1 inside the
+	// container, so a loopback peer address alone proves nothing unless gpb itself is bound to
+	// loopback.
+	if s.inContainer != nil && s.inContainer() && !isLoopbackListen(s.cfg.Web.Listen) {
+		return false
+	}
+	return true
+}
+
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) vaultReadyForRequest(r *http.Request) bool {
+	if !s.vaultTransportAllowed(r) {
+		return false
+	}
+	v, _, _ := engine.VaultFor(s.vaultConfig())
+	return v.Initialized()
+}
+
+func (s *Server) handleVault(w http.ResponseWriter, r *http.Request) {
+	s.renderVault(w, r, http.StatusOK, "", "", nil, false)
+}
+
+func (s *Server) handleVaultRecoverForm(w http.ResponseWriter, r *http.Request) {
+	s.renderVault(w, r, http.StatusOK, "", "", nil, true)
+}
+
+func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, problem, notice string, verify *vaultVerifyView, recoverOpen bool) {
+	setVaultNoStoreHeaders(w)
+
+	data := s.page(r, "Vault")
+	if problem != "" {
+		data.Error = problem
+	}
+	if notice != "" {
+		data.Notice = notice
+	}
+
+	cfg := s.vaultConfig()
+	view := vaultView{
+		VaultDir:      cfg.VaultDir(),
+		AutoLockLabel: humanDuration(s.vaultAutoLock(cfg)),
+		VerifyReport:  verify,
+		RecoverOpen:   recoverOpen,
+	}
+
+	if !s.vaultTransportAllowed(r) {
+		view.State = "blocked"
+		data.Data = view
+		render(w, code, "vault", data)
+		return
+	}
+
+	v, _, guard := engine.VaultFor(cfg)
+	st, err := v.Status()
+	if err != nil {
+		log.Printf("web: reading vault status: %v", err)
+		view.State = "locked"
+		data.Error = "The vault status could not be read: " + err.Error()
+		data.Data = view
+		render(w, http.StatusInternalServerError, "vault", data)
+		return
+	}
+
+	view.BlobCount = st.BlobCount
+	view.InboxCount = st.InboxCount
+	view.QuarantineCnt = st.QuarantineCount
+	if len(st.VaultID) > 12 {
+		view.VaultIDShort = st.VaultID[:12]
+	} else {
+		view.VaultIDShort = st.VaultID
+	}
+
+	if !st.Initialized {
+		if st.HeaderMissing {
+			view.State = "missing_header"
+		} else {
+			view.State = "uninitialized"
+		}
+		data.Data = view
+		render(w, code, "vault", data)
+		return
+	}
+
+	if msg, lockedOut := s.vaultLockoutMessage(guard); lockedOut {
+		view.LockoutMessage = msg
+	}
+
+	sess, recoveryKey, expiresAt, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		view.State = "locked"
+		data.Data = view
+		render(w, code, "vault", data)
+		return
+	}
+
+	view.State = "unlocked"
+	view.RecoveryKey = recoveryKey
+	now := s.vaultSessions.now()
+	rem := max(expiresAt.Sub(now), 0)
+	view.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
+	view.RemainingSeconds = int(rem.Seconds())
+	view.RemainingLabel = formatVaultRemaining(rem)
+
+	if _, _, syncErr := sess.SyncInbox(); syncErr != nil {
+		if errors.Is(syncErr, vault.ErrLocked) {
+			s.vaultSessions.lock(sessionIDFrom(r))
+			view.State = "locked"
+			data.Data = view
+			render(w, code, "vault", data)
+			return
+		}
+		log.Printf("web: syncing vault inbox: %v", syncErr)
+	}
+	view.Warnings = sess.Warnings()
+
+	entries, err := sess.List()
+	if err != nil {
+		if errors.Is(err, vault.ErrLocked) {
+			s.vaultSessions.lock(sessionIDFrom(r))
+			view.State = "locked"
+			data.Data = view
+			render(w, code, "vault", data)
+			return
+		}
+		log.Printf("web: listing vault entries: %v", err)
+		data.Error = "The vault index could not be read: " + err.Error()
+		data.Data = view
+		render(w, http.StatusInternalServerError, "vault", data)
+		return
+	}
+
+	view.ItemCount = len(entries)
+	view.Query = strings.TrimSpace(r.URL.Query().Get("q"))
+	view.Kind = normalizeVaultKindFilter(r.URL.Query().Get("kind"))
+	view.Tag = strings.TrimSpace(r.URL.Query().Get("tag"))
+	view.AlbumID = strings.TrimSpace(r.URL.Query().Get("album"))
+	view.AvailableTag = collectVaultTags(entries)
+
+	vaultAlbums, albumsErr := sess.ListAlbums()
+	if albumsErr != nil {
+		log.Printf("web: listing vault albums: %v", albumsErr)
+	}
+	albumCounts := make(map[string]int, len(vaultAlbums))
+	albumCovers := make(map[string]string, len(vaultAlbums))
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].AddedAt.After(entries[j].AddedAt)
+	})
+	for _, e := range entries {
+		for _, aid := range e.AlbumIDs {
+			albumCounts[aid]++
+			if e.HasThumb && albumCovers[aid] == "" {
+				albumCovers[aid] = e.ID
+			}
+		}
+	}
+	for _, a := range vaultAlbums {
+		active := view.AlbumID != "" && a.ID == view.AlbumID
+		if active {
+			view.AlbumName = a.Name
+		}
+		view.Albums = append(view.Albums, vaultAlbumView{
+			ID:        a.ID,
+			Name:      a.Name,
+			ItemCount: albumCounts[a.ID],
+			CoverID:   albumCovers[a.ID],
+			Active:    active,
+		})
+	}
+
+	for _, e := range entries {
+		if view.AlbumID != "" && !containsString(e.AlbumIDs, view.AlbumID) {
+			continue
+		}
+		if !matchesVaultFilter(e, view.Query, view.Kind, view.Tag) {
+			continue
+		}
+		iv := vaultItemViewFor(e)
+		if e.Kind == vault.KindPhoto || e.Kind == vault.KindVideo {
+			view.Media = append(view.Media, iv)
+		} else {
+			view.Files = append(view.Files, iv)
+		}
+	}
+
+	data.Data = view
+	render(w, code, "vault", data)
+}
+
+func (s *Server) requireVaultTransport(w http.ResponseWriter, r *http.Request) bool {
+	if s.vaultTransportAllowed(r) {
+		return true
+	}
+	setVaultNoStoreHeaders(w)
+	s.renderVault(w, r, http.StatusForbidden,
+		"The vault cannot be unlocked or modified over plain HTTP from another device. Enable HTTPS on the Settings page or use a local loopback connection.",
+		"", nil, false)
+	return false
+}
+
+type newPassphraseError struct {
+	err error
+}
+
+func (e newPassphraseError) Error() string { return e.err.Error() }
+func (e newPassphraseError) Unwrap() error { return e.err }
+
+func (s *Server) handleVaultInit(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
+		return
+	}
+
+	// Refuse initialization on an existing vault or missing header BEFORE checking whether the
+	// submitted passphrase matches the web login password so this endpoint cannot act as an oracle.
+	cfg := s.vaultConfig()
+	existing, _, guard := engine.VaultFor(cfg)
+	if existing.Initialized() {
+		s.renderVault(w, r, http.StatusConflict, "The vault is already initialized.", "", nil, false)
+		return
+	}
+	if existing.HeaderMissing() || cfg.Vault.PinnedID != "" {
+		s.renderVault(w, r, http.StatusConflict,
+			"vault.json is missing while encrypted vault files or a pinned vault ID already exist. Restore vault.json from backup instead of re-initializing.",
+			"", nil, false)
+		return
+	}
+
+	passphrase := r.FormValue("passphrase")
+	confirm := r.FormValue("confirm")
+	if err := s.validateNewVaultPassphrase(passphrase, confirm); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, err.Error(), "", nil, false)
+		return
+	}
+
+	_, sess, recoveryKey, vaultID, err := vault.InitAndUnlock(cfg.VaultDir(), passphrase, vault.WithGuard(guard))
+	if err != nil {
+		if errors.Is(err, vault.ErrAlreadyInitialized) {
+			s.renderVault(w, r, http.StatusConflict, "The vault is already initialized.", "", nil, false)
+			return
+		}
+		if errors.Is(err, vault.ErrVaultHeaderMissing) {
+			s.renderVault(w, r, http.StatusConflict,
+				"vault.json is missing while encrypted vault files or a pinned vault ID already exist. Restore vault.json from backup instead of re-initializing.",
+				"", nil, false)
+			return
+		}
+		log.Printf("web: initializing vault: %v", err)
+		s.renderVault(w, r, http.StatusInternalServerError, "The vault could not be created: "+err.Error(), "", nil, false)
+		return
+	}
+
+	// Reload fresh config before persisting pinned_id so concurrent changes are not clobbered.
+	freshCfg := s.vaultConfig()
+	freshCfg.Vault.PinnedID = vaultID
+	if err := freshCfg.Save(); err != nil {
+		sess.Lock()
+		log.Printf("web: pinning vault ID in config.toml: %v", err)
+		s.renderVault(w, r, http.StatusInternalServerError,
+			"The vault was created, but pinning its ID in config.toml failed: "+err.Error(), "", nil, false)
+		return
+	}
+
+	s.vaultSessions.put(sessionIDFrom(r), sess, s.vaultAutoLock(freshCfg), recoveryKey)
+	redirectVault(w, r, "notice", "Vault created. Save the offline recovery key shown below before leaving this page.")
+}
+
+func (s *Server) handleVaultUnlock(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
+		return
+	}
+
+	cfg := s.vaultConfig()
+	v, _, guard := engine.VaultFor(cfg)
+	if !v.Initialized() {
+		s.renderVault(w, r, http.StatusBadRequest, "The vault has not been created yet.", "", nil, false)
+		return
+	}
+
+	wasLockedOut := s.isVaultLockedOut(guard)
+	sess, err := v.Unlock(r.FormValue("passphrase"))
+	if err != nil {
+		code, msg := s.handleVaultAuthFailure(guard, wasLockedOut, err)
+		s.renderVault(w, r, code, msg, "", nil, false)
+		return
+	}
+
+	s.vaultSessions.put(sessionIDFrom(r), sess, s.vaultAutoLock(cfg), "")
+	redirectVault(w, r, "notice", "Vault unlocked.")
+}
+
+func (s *Server) handleVaultLock(w http.ResponseWriter, r *http.Request) {
+	s.vaultSessions.lock(sessionIDFrom(r))
+	redirectVault(w, r, "notice", "Vault locked and keys cleared from memory.")
+}
+
+func (s *Server) handleVaultRecoveryAck(w http.ResponseWriter, r *http.Request) {
+	s.vaultSessions.ackRecovery(sessionIDFrom(r))
+	redirectVault(w, r, "notice", "Recovery key dismissed from memory.")
+}
+
+func (s *Server) handleVaultRecover(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, true)
+		return
+	}
+
+	recoveryKey := strings.TrimSpace(r.FormValue("recovery_key"))
+	newPass := r.FormValue("passphrase")
+	confirm := r.FormValue("confirm")
+
+	cfg := s.vaultConfig()
+	v, _, guard := engine.VaultFor(cfg)
+	if !v.Initialized() {
+		s.renderVault(w, r, http.StatusBadRequest, "The vault has not been created yet.", "", nil, true)
+		return
+	}
+
+	wasLockedOut := s.isVaultLockedOut(guard)
+	if err := v.ResetPassphraseWithRecoveryChecked(recoveryKey, newPass, func(p string) error {
+		if err := s.validateNewVaultPassphrase(p, confirm); err != nil {
+			return newPassphraseError{err: err}
+		}
+		return nil
+	}); err != nil {
+		var passErr newPassphraseError
+		if errors.As(err, &passErr) {
+			s.renderVault(w, r, http.StatusBadRequest, passErr.Error(), "", nil, true)
+			return
+		}
+		code, msg := s.handleVaultAuthFailure(guard, wasLockedOut, err)
+		s.renderVault(w, r, code, msg, "", nil, true)
+		return
+	}
+
+	s.vaultSessions.lockOthers(sessionIDFrom(r))
+	sess, err := v.Unlock(newPass)
+	if err != nil {
+		log.Printf("web: unlocking vault after recovery reset: %v", err)
+		redirectVault(w, r, "notice", "Passphrase reset. Unlock the vault with your new passphrase.")
+		return
+	}
+	s.vaultSessions.put(sessionIDFrom(r), sess, s.vaultAutoLock(cfg), "")
+	redirectVault(w, r, "notice", "Passphrase reset with your recovery key and vault unlocked.")
+}
+
+func (s *Server) handleVaultPasswd(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
+		return
+	}
+
+	oldPass := r.FormValue("old_passphrase")
+	newPass := r.FormValue("new_passphrase")
+	confirm := r.FormValue("confirm")
+
+	cfg := s.vaultConfig()
+	v, _, guard := engine.VaultFor(cfg)
+	if !v.Initialized() {
+		s.renderVault(w, r, http.StatusBadRequest, "The vault has not been created yet.", "", nil, false)
+		return
+	}
+
+	wasLockedOut := s.isVaultLockedOut(guard)
+	if err := v.ChangePassphraseChecked(oldPass, newPass, func(p string) error {
+		if err := s.validateNewVaultPassphrase(p, confirm); err != nil {
+			return newPassphraseError{err: err}
+		}
+		return nil
+	}); err != nil {
+		var passErr newPassphraseError
+		if errors.As(err, &passErr) {
+			s.renderVault(w, r, http.StatusBadRequest, passErr.Error(), "", nil, false)
+			return
+		}
+		code, msg := s.handleVaultAuthFailure(guard, wasLockedOut, err)
+		s.renderVault(w, r, code, msg, "", nil, false)
+		return
+	}
+	s.vaultSessions.lockOthers(sessionIDFrom(r))
+	redirectVault(w, r, "notice", "Vault passphrase changed. Existing files were not re-encrypted; only the keyslot was replaced.")
+}
+
+func (s *Server) handleVaultRotateRecovery(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
+		return
+	}
+
+	cfg := s.vaultConfig()
+	v, _, guard := engine.VaultFor(cfg)
+	wasLockedOut := s.isVaultLockedOut(guard)
+	newKey, err := v.RotateRecoveryKey(r.FormValue("passphrase"))
+	if err != nil {
+		code, msg := s.handleVaultAuthFailure(guard, wasLockedOut, err)
+		s.renderVault(w, r, code, msg, "", nil, false)
+		return
+	}
+
+	s.vaultSessions.lockOthers(sessionIDFrom(r))
+	idleTTL := s.vaultAutoLock(cfg)
+	if !s.vaultSessions.setRecoveryKey(sessionIDFrom(r), newKey, idleTTL) {
+		sess, err := v.Unlock(r.FormValue("passphrase"))
+		if err != nil {
+			log.Printf("web: unlocking vault after recovery rotation: %v", err)
+			s.renderVault(w, r, http.StatusInternalServerError,
+				"Recovery key rotated, but displaying it failed because the vault could not be unlocked.", "", nil, false)
+			return
+		}
+		s.vaultSessions.put(sessionIDFrom(r), sess, idleTTL, newKey)
+	}
+	redirectVault(w, r, "notice", "New offline recovery key created. The old key no longer works.")
+}
+
+func (s *Server) handleVaultVerify(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+
+	cfg := s.vaultConfig()
+	v, _, _ := engine.VaultFor(cfg)
+	if !v.Initialized() {
+		s.renderVault(w, r, http.StatusBadRequest, "The vault has not been created yet.", "", nil, false)
+		return
+	}
+
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	var (
+		report *vault.VerifyReport
+		err    error
+		deep   bool
+	)
+	if unlocked {
+		deep = true
+		report, err = sess.VerifyDeep(r.Context())
+	} else {
+		report, err = v.VerifyLocked(r.Context())
+	}
+	if err != nil {
+		log.Printf("web: verifying vault: %v", err)
+		s.renderVault(w, r, http.StatusInternalServerError, "The integrity check did not finish: "+err.Error(), "", nil, false)
+		return
+	}
+
+	view := &vaultVerifyView{
+		Deep:         deep,
+		OK:           report.OK(),
+		CheckedItems: report.CheckedItems,
+		CheckedFiles: report.CheckedFiles,
+		Issues:       report.Issues,
+	}
+	notice := ""
+	problem := ""
+	if report.OK() {
+		if deep {
+			notice = fmt.Sprintf("Deep integrity check passed: %s authenticated.", quantity(report.CheckedFiles, "file"))
+		} else {
+			notice = fmt.Sprintf("Locked integrity check passed: %s verified without unlocking.", quantity(report.CheckedFiles, "file"))
+		}
+	} else {
+		problem = fmt.Sprintf("Integrity check found %s.", quantity(len(report.Issues), "issue"))
+	}
+	s.renderVault(w, r, http.StatusOK, problem, notice, view, false)
+}
+
+func (s *Server) handleVaultSeal(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	cfg := s.vaultConfig()
+	v, _, _ := engine.VaultFor(cfg)
+	if !v.Initialized() {
+		s.renderVault(w, r, http.StatusBadRequest, "The vault has not been created yet.", "", nil, false)
+		return
+	}
+
+	count, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
+		_, err := v.Seal(r.Context(), src, meta, thumb)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, errInsufficientStorage) {
+			s.renderVault(w, r, http.StatusInsufficientStorage, "Could not seal upload: "+err.Error(), "", nil, false)
+			return
+		}
+		log.Printf("web: sealing upload into vault inbox: %v", err)
+		s.renderVault(w, r, http.StatusBadRequest, "Could not seal upload: "+err.Error(), "", nil, false)
+		return
+	}
+	if count == 0 {
+		s.renderVault(w, r, http.StatusBadRequest, "Choose at least one file to seal.", "", nil, false)
+		return
+	}
+	redirectVault(w, r, "notice", fmt.Sprintf("Sealed %s into the inbox. Unlock the vault to read and file them.", quantity(count, "file")))
+}
+
+func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	cfg := s.vaultConfig()
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		s.renderVault(w, r, http.StatusForbidden, "Unlock the vault before uploading directly, or seal files into the inbox while locked.", "", nil, false)
+		return
+	}
+
+	count, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
+		_, err := sess.Add(r.Context(), src, meta, thumb)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, vault.ErrLocked) {
+			redirectVault(w, r, "notice", "File was encrypted and sealed into the vault inbox, but your session auto-locked; unlock again to see it.")
+			return
+		}
+		if errors.Is(err, errInsufficientStorage) {
+			s.renderVault(w, r, http.StatusInsufficientStorage, "Could not add upload: "+err.Error(), "", nil, false)
+			return
+		}
+		log.Printf("web: uploading into unlocked vault: %v", err)
+		s.renderVault(w, r, http.StatusBadRequest, "Could not add upload: "+err.Error(), "", nil, false)
+		return
+	}
+	if count == 0 {
+		s.renderVault(w, r, http.StatusBadRequest, "Choose at least one file to upload.", "", nil, false)
+		return
+	}
+	if _, _, _, stillUnlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg)); !stillUnlocked {
+		redirectVault(w, r, "notice", "File was encrypted and sealed into the vault inbox, but your session auto-locked; unlock again to see it.")
+		return
+	}
+	redirectVault(w, r, "notice", fmt.Sprintf("Encrypted and added %s to the vault.", quantity(count, "file")))
+}
+
+func (s *Server) handleVaultItemMeta(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	cfg := s.vaultConfig()
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		s.renderVault(w, r, http.StatusForbidden, "Unlock the vault before editing notes or tags.", "", nil, false)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
+		return
+	}
+
+	id := r.PathValue("id")
+	notes := strings.TrimSpace(r.FormValue("notes"))
+	tags := parseVaultTags(r.FormValue("tags"))
+	updateAlbums := r.FormValue("albums_present") == "1"
+	var albumIDs []string
+	if updateAlbums {
+		for _, aid := range r.Form["album_ids"] {
+			aid = strings.TrimSpace(aid)
+			if aid != "" {
+				albumIDs = append(albumIDs, aid)
+			}
+		}
+	}
+	if err := sess.UpdateMeta(id, func(e *vault.Entry) {
+		e.Notes = notes
+		e.Tags = tags
+		if updateAlbums {
+			e.AlbumIDs = albumIDs
+		}
+	}); err != nil {
+		if errors.Is(err, vault.ErrItemNotFound) || errors.Is(err, vault.ErrInvalidID) {
+			http.NotFound(w, r)
+			return
+		}
+		log.Printf("web: updating vault metadata for %s: %v", id, err)
+		s.renderVault(w, r, http.StatusInternalServerError, "The item details could not be updated: "+err.Error(), "", nil, false)
+		return
+	}
+	redirectVault(w, r, "notice", "Item details updated.")
+}
+
+func (s *Server) handleVaultAlbumCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	cfg := s.vaultConfig()
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		s.renderVault(w, r, http.StatusForbidden, "Unlock the vault before creating a vault album.", "", nil, false)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
+		return
+	}
+	album, err := sess.CreateAlbum(r.FormValue("name"))
+	if err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "Could not create vault album: "+err.Error(), "", nil, false)
+		return
+	}
+	redirectVault(w, r, "notice", fmt.Sprintf("Created vault album %q.", album.Name))
+}
+
+func (s *Server) handleVaultAlbumRename(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	cfg := s.vaultConfig()
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		s.renderVault(w, r, http.StatusForbidden, "Unlock the vault before renaming a vault album.", "", nil, false)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
+		return
+	}
+	album, err := sess.RenameAlbum(r.PathValue("id"), r.FormValue("name"))
+	if err != nil {
+		if errors.Is(err, vault.ErrAlbumNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		s.renderVault(w, r, http.StatusBadRequest, "Could not rename vault album: "+err.Error(), "", nil, false)
+		return
+	}
+	http.Redirect(w, r, "/vault?"+url.Values{"album": {album.ID}, "notice": {fmt.Sprintf("Renamed vault album to %q.", album.Name)}}.Encode(), http.StatusSeeOther)
+}
+
+func (s *Server) handleVaultAlbumDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	cfg := s.vaultConfig()
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		s.renderVault(w, r, http.StatusForbidden, "Unlock the vault before deleting a vault album.", "", nil, false)
+		return
+	}
+	if err := sess.DeleteAlbum(r.PathValue("id")); err != nil {
+		if errors.Is(err, vault.ErrAlbumNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		s.renderVault(w, r, http.StatusInternalServerError, "Could not delete vault album: "+err.Error(), "", nil, false)
+		return
+	}
+	redirectVault(w, r, "notice", "Vault album deleted. All encrypted items inside it were kept.")
+}
+
+func (s *Server) handleVaultItemDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	cfg := s.vaultConfig()
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		s.renderVault(w, r, http.StatusForbidden, "Unlock the vault before deleting items.", "", nil, false)
+		return
+	}
+	_ = r.ParseForm()
+	unexclude := r.FormValue("unexclude") == "1"
+
+	id := r.PathValue("id")
+	var entry vault.Entry
+	if unexclude {
+		var err error
+		entry, err = sess.Get(id)
+		if err != nil {
+			if errors.Is(err, vault.ErrItemNotFound) || errors.Is(err, vault.ErrInvalidID) {
+				http.NotFound(w, r)
+				return
+			}
+			log.Printf("web: reading vault item %s before delete: %v", id, err)
+			s.renderVault(w, r, http.StatusInternalServerError, "The item could not be deleted: "+err.Error(), "", nil, false)
+			return
+		}
+	}
+
+	if err := sess.Delete(id); err != nil {
+		if errors.Is(err, vault.ErrItemNotFound) || errors.Is(err, vault.ErrInvalidID) {
+			http.NotFound(w, r)
+			return
+		}
+		log.Printf("web: deleting vault item %s: %v", id, err)
+		s.renderVault(w, r, http.StatusInternalServerError, "The item could not be deleted: "+err.Error(), "", nil, false)
+		return
+	}
+	if unexclude && (entry.SourceMediaKey != "" || entry.SHA256 != "") {
+		_, exclusions, _ := engine.VaultFor(cfg)
+		if err := exclusions.Remove(entry.SourceMediaKey, entry.SHA256); err != nil {
+			log.Printf("web: removing sync exclusion after deleting vault item %s: %v", id, err)
+			redirectVault(w, r, "notice", "Item permanently deleted from the vault, but removing its sync exclusion failed.")
+			return
+		}
+		redirectVault(w, r, "notice", "Item permanently deleted from the vault and its sync exclusion was removed.")
+		return
+	}
+	redirectVault(w, r, "notice", "Item permanently deleted from the vault.")
+}
+
+type fromLibraryRequest struct {
+	MediaKey string `json:"media_key"`
+	Mode     string `json:"mode"`
+	Notes    string `json:"notes"`
+	Tags     string `json:"tags"`
+	AlbumID  string `json:"album_id"`
+	ReturnTo string `json:"return_to"`
+}
+
+type fromLibraryResponse struct {
+	OK          bool     `json:"ok"`
+	ItemID      string   `json:"item_id,omitempty"`
+	Mode        string   `json:"mode,omitempty"`
+	RemovedKeys []string `json:"removed_keys,omitempty"`
+	Notice      string   `json:"notice,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
+func (s *Server) handleVaultFromLibrary(w http.ResponseWriter, r *http.Request) {
+	setVaultNoStoreHeaders(w)
+	wantsJSON := strings.Contains(r.Header.Get("Accept"), "application/json") ||
+		strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")
+
+	replyErr := func(code int, msg string) {
+		if wantsJSON {
+			writeVaultJSON(w, code, fromLibraryResponse{OK: false, Error: msg})
+			return
+		}
+		http.Error(w, msg, code)
+	}
+
+	if !s.vaultTransportAllowed(r) {
+		replyErr(http.StatusForbidden, "The vault cannot be used over plain HTTP from another device. Enable HTTPS or use local loopback.")
+		return
+	}
+
+	var req fromLibraryRequest
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxVaultLibraryJSONBytes)).Decode(&req); err != nil {
+			replyErr(http.StatusBadRequest, "Malformed request.")
+			return
+		}
+	} else {
+		if err := r.ParseForm(); err != nil {
+			replyErr(http.StatusBadRequest, "The form could not be read.")
+			return
+		}
+		req = fromLibraryRequest{
+			MediaKey: r.FormValue("media_key"),
+			Mode:     r.FormValue("mode"),
+			Notes:    r.FormValue("notes"),
+			Tags:     r.FormValue("tags"),
+			AlbumID:  r.FormValue("album_id"),
+			ReturnTo: r.FormValue("return_to"),
+		}
+	}
+
+	s.executeVaultFromLibrary(w, r, req, wantsJSON)
+}
+
+func (s *Server) validateNewVaultPassphrase(newPass, confirm string) error {
+	if len(newPass) < minVaultPassphraseLength {
+		return fmt.Errorf("The vault passphrase must be at least %d characters.", minVaultPassphraseLength)
+	}
+	if newPass != confirm {
+		return errors.New("The two passphrases do not match.")
+	}
+	hash := s.passwordHash()
+	if hash == "" {
+		return nil
+	}
+	var (
+		matches bool
+		err     error
+	)
+	_ = vault.WithArgon2Lock(func() error {
+		matches, err = config.VerifyPassword(hash, newPass)
+		return nil
+	})
+	if err != nil {
+		log.Printf("web: checking web login password hash during vault setup: %v", err)
+		return errors.New("Could not verify that the vault passphrase differs from your web login password.")
+	}
+	if matches {
+		return errors.New("The vault passphrase must be different from your gpb web login password.")
+	}
+	return nil
+}
+
+func (s *Server) isVaultLockedOut(guard *vault.Guard) bool {
+	if guard == nil {
+		return false
+	}
+	st, err := guard.State()
+	if err != nil {
+		return false
+	}
+	return !st.LockedUntil.IsZero() && time.Now().Before(st.LockedUntil)
+}
+
+func (s *Server) vaultLockoutMessage(guard *vault.Guard) (string, bool) {
+	if guard == nil {
+		return "", false
+	}
+	st, err := guard.State()
+	if err != nil || st.LockedUntil.IsZero() {
+		return "", false
+	}
+	rem := time.Until(st.LockedUntil)
+	if rem <= 0 {
+		return "", false
+	}
+	return fmt.Sprintf("Vault unlock is temporarily locked after repeated failed attempts. Try again in %s.", rem.Round(time.Second)), true
+}
+
+func (s *Server) handleVaultAuthFailure(guard *vault.Guard, wasLockedOut bool, err error) (int, string) {
+	if errors.Is(err, vault.ErrLockedOut) {
+		if msg, locked := s.vaultLockoutMessage(guard); locked {
+			return http.StatusTooManyRequests, msg
+		}
+		return http.StatusTooManyRequests, "Vault unlock is temporarily locked. Try again shortly."
+	}
+	if msg, locked := s.vaultLockoutMessage(guard); locked {
+		if !wasLockedOut {
+			log.Print("web: vault locked after repeated failed passphrase attempts")
+			s.notify("vault_lockout", "Vault locked after repeated failed passphrase attempts")
+		}
+		return http.StatusTooManyRequests, msg
+	}
+	switch {
+	case errors.Is(err, vault.ErrWrongPassphrase):
+		return http.StatusUnauthorized, "Wrong passphrase."
+	case errors.Is(err, vault.ErrInvalidRecoveryKey):
+		return http.StatusUnauthorized, "That recovery key is invalid or failed its checksum."
+	case errors.Is(err, vault.ErrVaultIDMismatch):
+		return http.StatusConflict, "The vault ID on disk does not match vault.pinned_id in config.toml."
+	default:
+		log.Printf("web: vault authentication failed: %v", err)
+		return http.StatusInternalServerError, "Vault operation failed: " + err.Error()
+	}
+}
+
+// streamVaultMultipart reads multipart parts via r.MultipartReader() so large uploads stream
+// directly into the vault cipher without ParseMultipartForm buffering them to RAM or /tmp.
+func (s *Server) streamVaultMultipart(r *http.Request, targetDir string, storePart func(src io.Reader, meta vault.BlobMeta, thumb []byte) error) (int, error) {
+	if err := s.checkUploadSpace(targetDir); err != nil {
+		return 0, err
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return 0, errors.New("expected a multipart file upload")
+	}
+
+	var notes string
+	var tags []string
+	var albumIDs []string
+	var count int
+
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return count, err
+		}
+
+		name := part.FormName()
+		if part.FileName() == "" {
+			val, readErr := io.ReadAll(io.LimitReader(part, 64<<10))
+			_ = part.Close()
+			if readErr != nil {
+				return count, readErr
+			}
+			switch name {
+			case "notes":
+				notes = strings.TrimSpace(string(val))
+			case "tags":
+				tags = parseVaultTags(string(val))
+			case "album_id":
+				if aid := strings.TrimSpace(string(val)); aid != "" && !containsString(albumIDs, aid) {
+					albumIDs = append(albumIDs, aid)
+				}
+			}
+			continue
+		}
+
+		filename := sanitizeUploadFilename(part.FileName())
+		var sniff [512]byte
+		n, sniffErr := io.ReadFull(part, sniff[:])
+		if sniffErr != nil && !errors.Is(sniffErr, io.EOF) && !errors.Is(sniffErr, io.ErrUnexpectedEOF) {
+			_ = part.Close()
+			return count, sniffErr
+		}
+		mimeType, kind := vault.ClassifyMedia(filename, sniff[:n])
+
+		var (
+			src   io.Reader
+			thumb []byte
+			buf   []byte
+		)
+		if isVaultThumbCandidate(mimeType) {
+			// Buffer small decodable images in memory to produce a thumbnail without ever writing
+			// plaintext to disk; larger images fall straight through to chunked streaming.
+			rest, readErr := io.ReadAll(io.LimitReader(part, int64(maxVaultThumbUploadBytes-n+1)))
+			if readErr != nil {
+				_ = part.Close()
+				return count, readErr
+			}
+			buf = make([]byte, n+len(rest))
+			copy(buf, sniff[:n])
+			copy(buf[n:], rest)
+			clear(rest)
+
+			if len(buf) <= maxVaultThumbUploadBytes {
+				if generated, thumbErr := vault.GenerateThumbnailBytes(buf); thumbErr == nil {
+					thumb = generated
+				}
+				src = bytes.NewReader(buf)
+			} else {
+				src = io.MultiReader(bytes.NewReader(buf), part)
+			}
+		} else {
+			src = io.MultiReader(bytes.NewReader(sniff[:n]), part)
+		}
+
+		meta := vault.BlobMeta{
+			Filename: filename,
+			MIME:     mimeType,
+			AddedAt:  time.Now().UTC(),
+			Notes:    notes,
+			Tags:     tags,
+			AlbumIDs: albumIDs,
+			Kind:     kind,
+		}
+		err = storePart(src, meta, thumb)
+		clear(buf)
+		_ = part.Close()
+		if err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+
+func isVaultThumbCandidate(mimeType string) bool {
+	return mimeType == "image/jpeg" || mimeType == "image/png" || mimeType == "image/gif"
+}
+
+func sanitizeUploadFilename(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\'' {
+			return -1
+		}
+		if r == '\\' {
+			return '/'
+		}
+		return r
+	}, raw)
+	base := strings.TrimSpace(filepath.Base(cleaned))
+	if base == "" || base == "." || base == ".." || base == "/" || strings.ContainsAny(base, `/\`) {
+		return "upload"
+	}
+	return base
+}
+
+func parseVaultTags(raw string) []string {
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]bool, len(parts))
+	var out []string
+	for _, p := range parts {
+		t := strings.TrimSpace(p)
+		if t == "" || seen[strings.ToLower(t)] {
+			continue
+		}
+		seen[strings.ToLower(t)] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func normalizeVaultKindFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case vault.KindPhoto, vault.KindVideo, vault.KindFile:
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "all"
+	}
+}
+
+func collectVaultTags(entries []vault.Entry) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, e := range entries {
+		for _, t := range e.Tags {
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func matchesVaultFilter(e vault.Entry, q, kind, tag string) bool {
+	if kind != "all" && kind != "" && e.Kind != kind {
+		return false
+	}
+	if tag != "" {
+		found := false
+		for _, t := range e.Tags {
+			if strings.EqualFold(t, tag) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	if q != "" {
+		needle := strings.ToLower(q)
+		if strings.Contains(strings.ToLower(e.Filename), needle) ||
+			strings.Contains(strings.ToLower(e.Notes), needle) {
+			return true
+		}
+		for _, t := range e.Tags {
+			if strings.Contains(strings.ToLower(t), needle) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func vaultItemViewFor(e vault.Entry) vaultItemView {
+	date := e.CapturedAt
+	if date.IsZero() {
+		date = e.AddedAt
+	}
+	return vaultItemView{
+		ID:         e.ID,
+		Filename:   e.Filename,
+		MIME:       e.MIME,
+		Kind:       e.Kind,
+		SizeLabel:  humanBytes(int64(e.Size)),
+		AddedLabel: humanTime(e.AddedAt),
+		DateLabel:  humanDate(date),
+		Notes:      e.Notes,
+		Tags:       e.Tags,
+		TagsCSV:    strings.Join(e.Tags, ", "),
+		AlbumIDs:   e.AlbumIDs,
+		HasThumb:   e.HasThumb,
+		IsPhoto:    e.Kind == vault.KindPhoto,
+		IsVideo:    e.Kind == vault.KindVideo,
+		FromLib:    e.SourceMediaKey != "",
+	}
+}
+
+func formatVaultRemaining(d time.Duration) string {
+	if d <= 0 {
+		return "0s"
+	}
+	secs := int(d.Round(time.Second).Seconds())
+	mins := secs / 60
+	rem := secs % 60
+	if mins == 0 {
+		return fmt.Sprintf("%ds", rem)
+	}
+	if rem == 0 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	return fmt.Sprintf("%dm %ds", mins, rem)
+}
+
+func redirectVault(w http.ResponseWriter, r *http.Request, kind, message string) {
+	http.Redirect(w, r, "/vault?"+url.Values{kind: {message}}.Encode(), http.StatusSeeOther)
+}
+
+func writeVaultJSON(w http.ResponseWriter, code int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(payload)
+}

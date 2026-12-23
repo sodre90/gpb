@@ -15,15 +15,26 @@ type Area struct {
 
 // Where narrows the whole-library grid. The zero value is the whole library.
 type Where struct {
-	Within *Area
+	Within   *Area
+	Filename string
 }
 
 func (w Where) clause() (string, []any) {
-	if w.Within == nil {
+	var parts []string
+	var args []any
+	if w.Within != nil {
+		parts = append(parts, `latitude BETWEEN ? AND ? AND longitude BETWEEN ? AND ?`)
+		args = append(args, w.Within.South, w.Within.North, w.Within.West, w.Within.East)
+	}
+	if q := strings.TrimSpace(w.Filename); q != "" {
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
+		parts = append(parts, `LOWER(filename) LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escaped+"%")
+	}
+	if len(parts) == 0 {
 		return "", nil
 	}
-	return ` WHERE latitude BETWEEN ? AND ? AND longitude BETWEEN ? AND ?`,
-		[]any{w.Within.South, w.Within.North, w.Within.West, w.Within.East}
+	return " WHERE " + strings.Join(parts, " AND "), args
 }
 
 // Location is what one file said about where it was taken. Known is false for a file that

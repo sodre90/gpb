@@ -1,5 +1,5 @@
 {{define "albumrow"}}
-<tr class="{{if ne .Mode "none"}}albums-followed{{end}}" data-title="{{.DisplayTitle}}">
+<tr class="{{if ne .Mode "none"}}albums-followed{{end}}{{if .IsLocal}} albums-local{{end}}" data-title="{{.DisplayTitle}}">
   {{/* The state is on the button rather than in a class, so the star says what it means to a
        screen reader as well as to an eye, and the stylesheet colours it from the same fact. */}}
   <td class="albums-star">
@@ -18,7 +18,7 @@
       {{end}}
     </a>
   </td>
-  <td>
+  <td class="albums-title">
     <a href="/album/{{.ID}}">{{if .Title}}{{.Title}}{{else}}<em>{{.DisplayTitle}}</em>{{end}}</a>
     {{with .Badge}}<span class="badge">{{.}}</span>{{end}}
     {{if .NeedsReview}}<span class="badge warn"><a href="/review">{{.NeedsReview}} to review</a></span>{{end}}
@@ -37,7 +37,10 @@
       {{if .Failed}}<span class="error">· {{count .Failed}} failed</span>{{end}}
     {{end}}
   </td>
-  <td>
+  <td class="albums-mode">
+    {{if .IsLocal}}
+      <span class="small muted">Local album</span>
+    {{else}}
     <form method="post" action="/album/{{.ID}}/mode{{.Query}}" class="mode-form">
       <select name="mode" aria-label="Backup mode for {{.DisplayTitle}}">
         <option value="none" {{if eq .Mode "none"}}selected{{end}}>No</option>
@@ -46,6 +49,7 @@
       </select>
       <button type="submit">Save</button>
     </form>
+    {{end}}
   </td>
 </tr>
 {{end}}
@@ -134,14 +138,32 @@
 </section>
 {{end}}
 
+<section class="card albums-create">
+  <h2>Create local album</h2>
+  <p class="muted small">
+    Local albums live only on this server and are never sent to Google Photos. Upload photos or
+    videos directly, or browse them from <code>/photos/albums/</code>.
+  </p>
+  <form method="post" action="/albums/local" class="albums-create-form">
+    <label class="sr-only" for="local-album-title">Local album title</label>
+    <input type="text" id="local-album-title" name="title" placeholder="New local album name…" required>
+    <button type="submit" class="primary">+ New local album</button>
+  </form>
+</section>
+
 {{/* The two ways of cutting 181 albums down to the one being looked for, kept together so
      neither is a control nobody finds. The header stays on the page when the filter empties the
      table, or the only way back would be the browser's own back button. */}}
 {{if or .Albums .FavouritesOnly}}
 <div class="albums-filters">
   <div class="albums-search" id="filterbox" hidden>
-    <label for="filter">Find an album</label>
-    <input type="search" id="filter" autocomplete="off" placeholder="part of a title">
+    <label class="sr-only" for="filter">Find an album</label>
+    <input type="search" id="filter" autocomplete="off" placeholder="Search albums…">
+  </div>
+  <div class="albums-pills" id="album-scope" hidden role="group" aria-label="Album filter">
+    <button type="button" class="albums-pill" data-scope-filter="all" aria-pressed="true">All</button>
+    <button type="button" class="albums-pill" data-scope-filter="followed" aria-pressed="false">Followed</button>
+    <button type="button" class="albums-pill" data-scope-filter="local" aria-pressed="false">Local</button>
   </div>
   <a class="albums-favourites" href="{{.FavouritesLink}}"{{if .FavouritesOnly}} aria-current="true"{{end}}>
     ★ Favourites{{if .Favourites}} ({{.Favourites}}){{end}}
@@ -193,8 +215,8 @@
 </section>
 {{end}}
 
-<script src="/static/saving.js" defer></script>
-<script src="/static/albums.js" defer></script>
+<script src="{{asset "/static/saving.js"}}" defer></script>
+<script src="{{asset "/static/albums.js"}}" defer></script>
 
 {{end}}
 {{end}}

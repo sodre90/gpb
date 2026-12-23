@@ -28,7 +28,7 @@ const waitingForReview = `
 	AND EXISTS (
 		SELECT 1 FROM album_items ai
 		JOIN albums a ON a.id = ai.album_id
-		WHERE ai.media_key = mi.media_key AND a.sync_mode != 'none')`
+		WHERE ai.media_key = mi.media_key AND a.sync_mode != 'none' AND a.kind != 'local')`
 
 // reviewStates are the two the queue has verbs for: a new item is approved or dismissed, and one
 // Google has lost can only be acknowledged. An item flagged in any other state — a new one that
@@ -139,7 +139,7 @@ func (s *Store) groupForReview(state State, byKey map[string]MediaItem) ([]Revie
 		FROM album_items ai
 		JOIN albums a ON a.id = ai.album_id
 		JOIN media_items mi ON mi.media_key = ai.media_key
-		WHERE mi.needs_review = 1 AND mi.state = ? AND a.sync_mode != 'none'
+		WHERE mi.needs_review = 1 AND mi.state = ? AND a.sync_mode != 'none' AND a.kind != 'local'
 		ORDER BY a.title, a.id, mi.captured_at DESC, ai.media_key`, string(state))
 	if err != nil {
 		return nil, fmt.Errorf("grouping the review queue: %w", err)

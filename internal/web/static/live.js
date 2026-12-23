@@ -16,6 +16,7 @@
   const longestRetryMs = 30000;
 
   let retryMs = firstRetryMs;
+  let everOpened = false;
   const settling = new Map();
 
   connect();
@@ -27,9 +28,17 @@
 
   function connect() {
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${scheme}//${location.host}/ws`);
+    let socket;
+    try {
+      socket = new WebSocket(`${scheme}//${location.host}/ws`);
+    } catch {
+      setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 2, longestRetryMs);
+      return;
+    }
 
     socket.addEventListener("open", () => {
+      everOpened = true;
       retryMs = firstRetryMs;
       refreshEveryRegion();
     });
@@ -43,11 +52,12 @@
       retryMs = Math.min(retryMs * 2, longestRetryMs);
 
       // A restart also empties the session store, and a socket refused for that reason would
-      // reconnect for ever against a server that will never have it. Asking for one region says
-      // which it is: an expired session goes to the login page, and a server that is merely down
-      // fails the fetch and changes nothing.
-      const [first] = regions();
-      if (first) pull(first.id);
+      // reconnect for ever against a server that will never have it. Only probe via HTTP if the
+      // socket had previously opened so self-signed TLS cert failures don't spam tight loops.
+      if (everOpened) {
+        const [first] = regions();
+        if (first) pull(first.id);
+      }
     });
   }
 

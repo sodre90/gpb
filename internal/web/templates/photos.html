@@ -50,7 +50,7 @@
 
 {{if .Items}}
 {{template "pager" .}}
-<div class="grid" id="grid" {{template "timeline-data" .Timeline}}>
+<div class="grid" id="grid" {{template "timeline-data" .Timeline}}{{if .VaultReady}} data-vault-ready="1"{{end}}>
   {{range .Items}}{{template "gridcell" .Shown}}{{end}}
 </div>
 {{template "pager" .}}
@@ -67,6 +67,6 @@
 {{end}}
 
 {{end}}
-<script src="/static/timeline.js" defer></script>
-<script src="/static/viewer.js" defer></script>
+<script src="{{asset "/static/timeline.js"}}" defer></script>
+<script src="{{asset "/static/viewer.js"}}" defer></script>
 {{end}}

@@ -103,6 +103,52 @@ func (s *Store) UpsertItem(item MediaItem, firstSeenAt time.Time) error {
 	return nil
 }
 
+// InsertLocalItem records a locally uploaded file as done, links it into albumID (which must be
+// a local album), and updates albums.item_count atomically.
+func (s *Store) InsertLocalItem(item MediaItem, albumID string, now time.Time) error {
+	if !IsLocalKey(item.MediaKey) {
+		return fmt.Errorf("local item key must start with %q", LocalPrefix)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("inserting local item: %w", err)
+	}
+	defer tx.Rollback()
+
+	var kind string
+	if err := tx.QueryRow(`SELECT kind FROM albums WHERE id = ?`, albumID).Scan(&kind); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("no such album: %s", albumID)
+		}
+		return fmt.Errorf("checking album kind: %w", err)
+	}
+	if AlbumKind(kind) != AlbumLocal {
+		return fmt.Errorf("album %s is not a local album", albumID)
+	}
+
+	stamp := formatTime(now)
+	captured := item.CapturedAt
+	if captured.IsZero() {
+		captured = now
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO media_items (media_key, filename, captured_at, size_bytes, sha256,
+			state, fail_count, local_path, first_seen_at, downloaded_at, thumbnail_url, is_video)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?)`,
+		item.MediaKey, item.Filename, formatTime(captured), item.SizeBytes,
+		nullEmpty(item.SHA256), string(StateDone), item.LocalPath, stamp, stamp, item.IsVideo); err != nil {
+		return fmt.Errorf("inserting local media item: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO album_items (album_id, media_key) VALUES (?, ?)`, albumID, item.MediaKey); err != nil {
+		return fmt.Errorf("linking local item to album: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE albums SET item_count = (SELECT COUNT(*) FROM album_items WHERE album_id = ?) WHERE id = ?`,
+		albumID, albumID); err != nil {
+		return fmt.Errorf("updating local album count: %w", err)
+	}
+	return tx.Commit()
+}
+
 // LinkItemToAlbum records that a listing found an item in an album. A link that is already there
 // is left exactly as it is: the walk's own memory of what it saw is what reconciliation reads, so
 // re-pressing the same fact into the row ninety thousand times a night said nothing and cost a
@@ -127,9 +173,10 @@ func (s *Store) LinkItemToAlbum(albumID, mediaKey string) error {
 const inTheSyncSet = `media_key IN (
 	SELECT ai.media_key FROM album_items ai
 	JOIN albums a ON a.id = ai.album_id
-	WHERE a.sync_mode = 'all'
+	WHERE a.kind != 'local'
+	  AND (a.sync_mode = 'all'
 	   OR (a.sync_mode = 'picked' AND ai.media_key IN (
-			SELECT media_key FROM media_selection WHERE selected = 1))
+			SELECT media_key FROM media_selection WHERE selected = 1)))
 )`
 
 // inAFavouriteAlbum is the user's own ordering, applied to items: an item is in it if any album
@@ -217,6 +264,31 @@ func (s *Store) ItemStoredAs(fileName string) (MediaItem, error) {
 	default:
 		return items[0], nil
 	}
+}
+
+// ItemsBySHA256 returns every media item whose recorded content digest matches sha256.
+func (s *Store) ItemsBySHA256(sha256 string) ([]MediaItem, error) {
+	if sha256 == "" {
+		return nil, nil
+	}
+	return s.queryItems(`SELECT `+itemColumns+` FROM media_items
+		WHERE sha256 = ? ORDER BY media_key`, sha256)
+}
+
+// ItemByLocalPath resolves an absolute pool file path back to its media item row.
+func (s *Store) ItemByLocalPath(localPath string) (MediaItem, bool, error) {
+	if localPath == "" {
+		return MediaItem{}, false, nil
+	}
+	items, err := s.queryItems(`SELECT `+itemColumns+` FROM media_items
+		WHERE local_path = ? LIMIT 1`, localPath)
+	if err != nil {
+		return MediaItem{}, false, err
+	}
+	if len(items) == 0 {
+		return MediaItem{}, false, nil
+	}
+	return items[0], true, nil
 }
 
 // unlessWrittenOff is the state a download-path write leaves an item in. Listing and downloading
@@ -360,8 +432,10 @@ func (s *Store) Reconcile(albumID string, departed []string, listedAt time.Time)
 			  AND media_key IN (`+names+`)
 			  AND NOT EXISTS (
 					SELECT 1 FROM album_items elsewhere
+					JOIN albums ea ON ea.id = elsewhere.album_id
 					WHERE elsewhere.media_key = media_items.media_key
-					  AND elsewhere.album_id != ?)`,
+					  AND elsewhere.album_id != ?
+					  AND ea.kind != 'local')`,
 			append(goneArgs, albumID)...)
 		if err != nil {
 			return Departures{}, fmt.Errorf("marking vanished items: %w", err)
@@ -455,6 +529,7 @@ func (s *Store) AlbumForItem(mediaKey string) (string, error) {
 		SELECT MIN(ai.album_id) FROM album_items ai
 		JOIN albums a ON a.id = ai.album_id
 		WHERE ai.media_key = ?
+		  AND a.kind != 'local'
 		  AND (a.sync_mode = 'all'
 		   OR (a.sync_mode = 'picked' AND ai.media_key IN (
 				SELECT media_key FROM media_selection WHERE selected = 1)))`,

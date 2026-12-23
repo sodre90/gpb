@@ -12,7 +12,12 @@
 
   const library = document.querySelector("form.library-form");
   if (library) {
-    library.querySelector("select").addEventListener("change", () => library.submit());
+    const mode = library.querySelector("select");
+    // Only auto-submit when turning backup off so mobile users picking "Everything" can choose
+    // the date and walk options before tapping Save.
+    mode.addEventListener("change", () => {
+      if (mode.value === "none") library.submit();
+    });
   }
 
   // Finding one album among two hundred is the thing sorting cannot do. This hides rows rather
@@ -21,36 +26,60 @@
   // browser with no script is never shown a control that would do nothing.
   function filterRows() {
     const box = document.getElementById("filterbox");
+    const scope = document.getElementById("album-scope");
     if (!box) return;
     box.hidden = false;
+    if (scope) scope.hidden = false;
 
-    box.querySelector("input").addEventListener("input", (event) => {
-      const wanted = event.target.value.trim().toLowerCase();
+    let currentScope = "all";
+    const input = box.querySelector("input");
+
+    function applyFilter() {
+      const wanted = input.value.trim().toLowerCase();
       let showing = 0;
       // Asked for afresh each time, not held from load: saving a row replaces the element, and a
       // remembered list would go on filtering the one that is no longer on the page.
       document.querySelectorAll("table.albums tbody tr").forEach((row) => {
-        const matches = row.dataset.title.toLowerCase().includes(wanted);
+        const matchesText = row.dataset.title.toLowerCase().includes(wanted);
+        const matchesScope =
+          currentScope === "all" ||
+          (currentScope === "followed" && row.classList.contains("albums-followed")) ||
+          (currentScope === "local" && row.classList.contains("albums-local"));
+        const matches = matchesText && matchesScope;
         row.hidden = !matches;
         if (matches) showing++;
       });
-      countShown(showing, wanted);
-    });
+      countShown(showing, wanted !== "" || currentScope !== "all");
+    }
+
+    input.addEventListener("input", applyFilter);
+    if (scope) {
+      const buttons = Array.from(scope.querySelectorAll("[data-scope-filter]"));
+      buttons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          currentScope = btn.dataset.scopeFilter;
+          buttons.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          applyFilter();
+        });
+      });
+    }
   }
 
   // The tally counts what the table is showing, or it starts lying the moment a filter hides
   // half of it. The unfiltered sentence is the server's, kept so that clearing the box restores
   // what a reload would say rather than a number this script made up.
-  function countShown(showing, wanted) {
+  function countShown(showing, filtered) {
     const tally = document.getElementById("tally");
     if (!tally) return;
 
     if (tally.dataset.all === undefined) tally.dataset.all = tally.textContent;
-    tally.textContent = wanted === "" ? tally.dataset.all : `${showing} of ${tally.dataset.all}`;
+    tally.textContent = !filtered ? tally.dataset.all : `${showing} of ${tally.dataset.all}`;
   }
 
   function wireRow(row) {
-    saveInPlace(row.querySelector("form.mode-form"));
+    // A local album has no backup mode to choose, so its row carries no form for one.
+    const mode = row.querySelector("form.mode-form");
+    if (mode) saveInPlace(mode);
     starInPlace(row.querySelector(".albums-star form"));
   }
 

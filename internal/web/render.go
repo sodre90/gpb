@@ -2,11 +2,15 @@ package web
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 
 	"gpb/internal/auth"
@@ -17,7 +21,37 @@ import (
 //go:embed templates static
 var assets embed.FS
 
-var pages = parsePages("login", "overview", "albums", "album", "photos", "runs", "review", "settings",
+var assetVersions = hashStaticAssets()
+
+func hashStaticAssets() map[string]string {
+	versions := make(map[string]string)
+	entries, err := fs.ReadDir(assets, "static")
+	if err != nil {
+		panic(fmt.Sprintf("web: listing static assets: %v", err))
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		path := "static/" + entry.Name()
+		raw, err := fs.ReadFile(assets, path)
+		if err != nil {
+			panic(fmt.Sprintf("web: reading %s: %v", path, err))
+		}
+		sum := sha256.Sum256(raw)
+		versions["/"+path] = "/" + path + "?v=" + hex.EncodeToString(sum[:])[:8]
+	}
+	return versions
+}
+
+func assetURL(path string) string {
+	if versioned, ok := assetVersions[path]; ok {
+		return versioned
+	}
+	return path
+}
+
+var pages = parsePages("login", "overview", "albums", "album", "photos", "runs", "review", "vault", "settings",
 	"restarting", "reauth")
 
 type pageData struct {
@@ -26,15 +60,21 @@ type pageData struct {
 	Nav           []navItem
 	// NavSrc carries the page the nav was rendered on, so the copy that replaces it still knows
 	// which link to mark as the current one.
-	NavSrc  string
-	Session *sessionBanner
-	Error   string
-	Notice  string
-	Data    any
+	NavSrc        string
+	ActiveTab     string
+	AlbumsHref    string
+	ReviewWaiting int
+	Session       *sessionBanner
+	Error         string
+	Notice        string
+	Data          any
 }
 
 type navItem struct {
-	Label   string
+	Label string
+	// Page is the path without its query, which is what tells one item from another when Href
+	// carries the grouping the Albums link opens in.
+	Page    string
 	Href    string
 	Current bool
 	// Waiting is the review queue's size, shown as a pill. Zero renders nothing: a badge that
@@ -55,34 +95,60 @@ type sessionBanner struct {
 // page is the frame every authenticated page shares: where the user is, what is waiting, and
 // what is wrong account-wide. Handlers fill in Data and the title.
 func (s *Server) page(r *http.Request, title string) pageData {
+	waiting := s.waitingForReview()
 	return pageData{
 		Title:         title,
 		Authenticated: true,
-		Nav:           s.nav(r.URL.Path, r),
+		Nav:           s.nav(r.URL.Path, waiting, r),
 		NavSrc:        navSrc(r.URL.Path),
+		ActiveTab:     activeTabFor(r.URL.Path),
+		AlbumsHref:    albumsHref(r),
+		ReviewWaiting: waiting,
 		Session:       s.sessionBanner(),
 		Notice:        r.URL.Query().Get("notice"),
 		Error:         r.URL.Query().Get("error"),
 	}
 }
 
-// nav lists the top bar. Its Albums item opens the list in the grouping this request asks for
-// or the browser last chose, so the address it lands on says what the page is showing.
-func (s *Server) nav(path string, r *http.Request) []navItem {
+func activeTabFor(path string) string {
+	switch {
+	case path == "/":
+		return "home"
+	case strings.HasPrefix(path, "/photos"):
+		return "photos"
+	case strings.HasPrefix(path, "/albums"), strings.HasPrefix(path, "/album/"):
+		return "albums"
+	case strings.HasPrefix(path, "/vault"):
+		return "vault"
+	default:
+		return "more"
+	}
+}
+
+// albumsHref opens the list in the grouping this request asks for or the browser last chose, so
+// the address it lands on says what the page is showing.
+func albumsHref(r *http.Request) string {
+	return albumsQuery{GroupFollowed: groupingFor(r)}.link()
+}
+
+// nav lists the top bar.
+func (s *Server) nav(path string, waiting int, r *http.Request) []navItem {
 	items := []navItem{
 		{Label: "Overview", Href: "/"},
 		{Label: "Albums", Href: "/albums"},
 		{Label: "Photos", Href: "/photos"},
 		{Label: "Activity", Href: "/runs"},
-		{Label: "Review", Href: "/review", Waiting: s.waitingForReview()},
+		{Label: "Review", Href: "/review", Waiting: waiting},
+		{Label: "Vault", Href: "/vault"},
 		{Label: "Google", Href: "/reauth"},
 		{Label: "Settings", Href: "/settings"},
 	}
 	for i, item := range items {
+		items[i].Page = item.Href
 		items[i].Current = item.Href == path ||
 			(item.Href != "/" && strings.HasPrefix(path, item.Href))
 		if item.Href == albumsPath {
-			items[i].Href = albumsQuery{GroupFollowed: groupingFor(r)}.link()
+			items[i].Href = albumsHref(r)
 		}
 	}
 	return items
@@ -137,7 +203,9 @@ func (s *Server) lastOutcome() store.Outcome {
 }
 
 var helpers = template.FuncMap{
+	"asset":    assetURL,
 	"count":    humanCount,
+	"has":      func(list []string, target string) bool { return slices.Contains(list, target) },
 	"quantity": quantity,
 	"version":  func() string { return version.Current },
 }

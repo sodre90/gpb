@@ -13,6 +13,7 @@ import (
 	"gpb/internal/gphotos"
 	"gpb/internal/store"
 	"gpb/internal/syncer"
+	"gpb/internal/vault"
 )
 
 const (
@@ -20,14 +21,33 @@ const (
 	runLockName    = "sync.lock"
 )
 
+// TempDir is the staging directory shared with the pool's filesystem.
+func TempDir(cfg config.Config) string {
+	return filepath.Join(cfg.PhotosDir, stagingDirName)
+}
+
+// VaultFor constructs the vault handle, exclusion list, and brute-force guard
+// from cfg without unlocking or creating files on disk.
+func VaultFor(cfg config.Config) (*vault.Vault, *vault.Exclusions, *vault.Guard) {
+	guard := vault.NewGuard(cfg.VaultDataDir())
+	exclusions := vault.NewExclusions(cfg.VaultDataDir())
+	var opts []vault.Option
+	opts = append(opts, vault.WithGuard(guard))
+	if cfg.Vault.PinnedID != "" {
+		opts = append(opts, vault.WithPinnedVaultID(cfg.Vault.PinnedID))
+	}
+	return vault.Open(cfg.VaultDir(), opts...), exclusions, guard
+}
+
 func Options(cfg config.Config) syncer.Options {
 	options := syncer.DefaultOptions(
 		cfg.PoolDir(),
-		filepath.Join(cfg.PhotosDir, stagingDirName),
+		TempDir(cfg),
 	)
 	options.Workers = cfg.Limits.DownloadWorkers
 	options.RequestsPerSecond = cfg.Limits.RequestsPerSecond
 	options.MinFreeBytes = cfg.Limits.MinFreeBytes
+	options.Exclusions = vault.NewExclusions(cfg.VaultDataDir())
 	return options
 }
 

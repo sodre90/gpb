@@ -24,7 +24,7 @@ func (s *Syncer) reclaimVanishedFiles() error {
 
 	var lost int
 	for _, item := range kept {
-		if item.LocalPath == "" {
+		if store.IsLocalKey(item.MediaKey) || item.LocalPath == "" {
 			continue
 		}
 		if _, err := os.Stat(item.LocalPath); err == nil {
@@ -75,7 +75,7 @@ func (s *Syncer) download(ctx context.Context, backlog []store.MediaItem,
 					report.Downloaded++
 					report.Bytes += size
 					s.live.downloaded.Add(1)
-				case errors.Is(err, errNoFollowedAlbum):
+				case errors.Is(err, errNoFollowedAlbum), errors.Is(err, errExcludedByVault), errors.Is(err, errLocalItem):
 					report.Skipped++
 				default:
 					report.Failed++
@@ -213,11 +213,17 @@ func hasClosed(done <-chan struct{}) bool {
 	}
 }
 
-var errNoFollowedAlbum = errors.New("the item is no longer in any followed album")
+var (
+	errNoFollowedAlbum = errors.New("the item is no longer in any followed album")
+	errLocalItem       = errors.New("local items are never downloaded from Google")
+)
 
 // downloadOne retries a single item with backoff. It records the outcome in the store before
 // returning, so a crash between here and the end of the run does not lose the fact.
 func (s *Syncer) downloadOne(ctx context.Context, item store.MediaItem) (int64, error) {
+	if store.IsLocalKey(item.MediaKey) {
+		return 0, errLocalItem
+	}
 	albumID, err := s.store.AlbumForItem(item.MediaKey)
 	if err != nil {
 		return 0, err
@@ -245,6 +251,9 @@ func (s *Syncer) downloadOne(ctx context.Context, item store.MediaItem) (int64, 
 		if err == nil {
 			return result.Size, s.recordSuccess(item, result)
 		}
+		if errors.Is(err, errExcludedByVault) {
+			return 0, errExcludedByVault
+		}
 
 		lastErr = err
 		if !Retryable(err) {
@@ -260,7 +269,7 @@ func (s *Syncer) downloadOne(ctx context.Context, item store.MediaItem) (int64, 
 // this store's own row and not an album Google has ever heard of, so an item covered only by it
 // is asked for with no album at all.
 func permissionAlbum(albumID string) string {
-	if albumID == store.LibraryID {
+	if albumID == store.LibraryID || store.IsLocalKey(albumID) {
 		return ""
 	}
 	return albumID

@@ -1484,7 +1484,7 @@ func TestKnownGroundIsAWholePageAlreadyHeldWithADateOnIt(t *testing.T) {
 
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
-			from, held := knownGround(test.page, members)
+			from, held := knownGround(test.page, members, nil)
 			if held != test.wantHeld || !from.Equal(test.wantFrom) {
 				t.Errorf("knownGround is %s, %t; want %s, %t", from, held, test.wantFrom, test.wantHeld)
 			}

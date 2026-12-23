@@ -145,6 +145,25 @@
 </section>
 
 <section class="card">
+  <h2>Vault</h2>
+  <p class="muted">
+    <span>Your encrypted personal vault sits separate from the backup pool. Files stay encrypted at
+    rest with <code>MLKEM1024-P384</code> and <code>XChaCha20-Poly1305</code>.</span>
+  </p>
+  <p>
+    <label for="vault_auto_lock">Auto-lock after</label>
+    <input type="text" id="vault_auto_lock" name="vault_auto_lock" value="{{.VaultAutoLock}}" size="8">
+    <span class="small muted">idle time before unlocked vault keys are wiped from memory, such as 15m</span>
+  </p>
+  <p class="small muted">
+    Status: {{if .VaultInitialized}}initialized{{else}}not initialized yet{{end}} ·
+    directory <code class="wrap">{{.VaultDir}}</code>
+    {{if .VaultAllowHTTPUnlock}} · <code>allow_http_unlock</code> enabled in <code>config.toml</code>{{end}} ·
+    <a href="/vault">Open Vault</a>
+  </p>
+</section>
+
+<section class="card">
   <h2>Notifications</h2>
   <p>
     <label for="notify_command">Hook command</label>

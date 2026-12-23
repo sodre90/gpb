@@ -2,9 +2,11 @@ package web
 
 import (
 	"context"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"gpb/internal/auth"
@@ -80,19 +82,20 @@ type Deps struct {
 }
 
 type Server struct {
-	cfg      config.Config
-	auth     GoogleSession
-	reauth   LoginBrowser
-	store    *store.Store
-	runs     Runs
-	sessions *sessionStore
-	guard    *loginGuard
-	notify   Notifier
-	onWarmup func(err error)
-	mqtt     MQTTBridge
-	novncDir string
-	live     *hub
-	thumbs   *thumbs.Cache
+	cfg           config.Config
+	auth          GoogleSession
+	reauth        LoginBrowser
+	store         *store.Store
+	runs          Runs
+	sessions      *sessionStore
+	vaultSessions *vaultSessions
+	guard         *loginGuard
+	notify        Notifier
+	onWarmup      func(err error)
+	mqtt          MQTTBridge
+	novncDir      string
+	live          *hub
+	thumbs        *thumbs.Cache
 	// images is an interface rather than the concrete *thumbSource so a test can exercise the
 	// whole serving path — store row, cache, headers — without a Google session.
 	images thumbs.Fetcher
@@ -112,6 +115,10 @@ type Server struct {
 	// photographed against can invent its free space too. Measuring the real disk put the host's
 	// spare terabytes into a picture of a made-up backup, and changed the file every time.
 	freeBytes func(dir string) (uint64, error)
+
+	// inContainer reports whether gpb is running inside a container runtime where loopback peer
+	// addresses can represent proxied LAN traffic (e.g. Podman slirp4netns or Docker Desktop).
+	inContainer func() bool
 }
 
 func NewServer(deps Deps) *Server {
@@ -119,32 +126,47 @@ func NewServer(deps Deps) *Server {
 		deps.Notify = func(string, string) {}
 	}
 	return &Server{
-		cfg:       deps.Config,
-		auth:      deps.Auth,
-		reauth:    deps.Reauth,
-		store:     deps.Store,
-		runs:      deps.Runs,
-		sessions:  newSessionStore(deps.Store, deps.Config.Web.SessionIdleTTL.Duration),
-		guard:     &loginGuard{},
-		notify:    deps.Notify,
-		onWarmup:  deps.OnWarmup,
-		mqtt:      deps.HomeAssistant,
-		novncDir:  noVNCDir(),
-		live:      newHub(),
-		thumbs:    thumbs.NewCache(deps.Config.ThumbCacheDir(), deps.Config.Thumbs.CacheMaxBytes),
-		images:    newThumbSource(deps.Auth, deps.Config.Thumbs.RequestsPerSecond),
-		places:    placeFinderFor(deps.Config.Places.LookupURL),
-		wait:      time.Sleep,
-		stop:      stopTheProcess,
-		freeBytes: syncer.FreeBytes,
+		cfg:           deps.Config,
+		auth:          deps.Auth,
+		reauth:        deps.Reauth,
+		store:         deps.Store,
+		runs:          deps.Runs,
+		sessions:      newSessionStore(deps.Store, deps.Config.Web.SessionIdleTTL.Duration),
+		vaultSessions: newVaultSessions(),
+		guard:         &loginGuard{},
+		notify:        deps.Notify,
+		onWarmup:      deps.OnWarmup,
+		mqtt:          deps.HomeAssistant,
+		novncDir:      noVNCDir(),
+		live:          newHub(),
+		thumbs:        thumbs.NewCache(deps.Config.ThumbCacheDir(), deps.Config.Thumbs.CacheMaxBytes),
+		images:        newThumbSource(deps.Auth, deps.Config.Thumbs.RequestsPerSecond),
+		places:        placeFinderFor(deps.Config.Places.LookupURL),
+		wait:          time.Sleep,
+		stop:          stopTheProcess,
+		freeBytes:     syncer.FreeBytes,
+		inContainer:   detectContainer,
 	}
+}
+
+func detectContainer() bool {
+	if os.Getenv("container") != "" {
+		return true
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.Handle("GET /static/", http.FileServerFS(assets))
+	mux.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
+	mux.Handle("GET /static/", staticHandler(http.FileServerFS(assets)))
 
 	mux.HandleFunc("GET /login", s.handleLoginForm)
 	mux.HandleFunc("POST /login", s.handleLoginSubmit)
@@ -157,6 +179,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /album/{id}/mode", s.requireSession(http.HandlerFunc(s.handleAlbumMode)))
 	mux.Handle("POST /album/{id}/favourite", s.requireSession(http.HandlerFunc(s.handleAlbumFavourite)))
 	mux.Handle("POST /albums/refresh", s.requireSession(http.HandlerFunc(s.handleAlbumRefresh)))
+	mux.Handle("POST /albums/local", s.requireSession(http.HandlerFunc(s.handleLocalAlbumCreate)))
 	mux.Handle("POST /library", s.requireSession(http.HandlerFunc(s.handleLibrary)))
 	mux.Handle("POST /sync", s.requireSession(http.HandlerFunc(s.handleSyncNow)))
 
@@ -178,6 +201,28 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /review/copies", s.requireSession(http.HandlerFunc(s.handleReviewRemoveCopies)))
 	mux.Handle("POST /review/link", s.requireSession(http.HandlerFunc(s.handleReviewLinkCopies)))
 
+	mux.Handle("GET /vault", s.requireSession(http.HandlerFunc(s.handleVault)))
+	mux.Handle("POST /vault/init", s.requireSession(http.HandlerFunc(s.handleVaultInit)))
+	mux.Handle("POST /vault/unlock", s.requireSession(http.HandlerFunc(s.handleVaultUnlock)))
+	mux.Handle("POST /vault/lock", s.requireSession(http.HandlerFunc(s.handleVaultLock)))
+	mux.Handle("POST /vault/seal", s.requireSession(http.HandlerFunc(s.handleVaultSeal)))
+	mux.Handle("POST /vault/upload", s.requireSession(http.HandlerFunc(s.handleVaultUpload)))
+	mux.Handle("GET /vault/recover", s.requireSession(http.HandlerFunc(s.handleVaultRecoverForm)))
+	mux.Handle("POST /vault/recover", s.requireSession(http.HandlerFunc(s.handleVaultRecover)))
+	mux.Handle("POST /vault/recovery-ack", s.requireSession(http.HandlerFunc(s.handleVaultRecoveryAck)))
+	mux.Handle("POST /vault/passwd", s.requireSession(http.HandlerFunc(s.handleVaultPasswd)))
+	mux.Handle("POST /vault/rotate-recovery", s.requireSession(http.HandlerFunc(s.handleVaultRotateRecovery)))
+	mux.Handle("POST /vault/verify", s.requireSession(http.HandlerFunc(s.handleVaultVerify)))
+	mux.Handle("GET /vault/thumb/{id}", s.requireSession(http.HandlerFunc(s.handleVaultThumb)))
+	mux.Handle("GET /vault/file/{id}", s.requireSession(http.HandlerFunc(s.handleVaultFile)))
+	mux.Handle("POST /vault/item/{id}/meta", s.requireSession(http.HandlerFunc(s.handleVaultItemMeta)))
+	mux.Handle("POST /vault/item/{id}/delete", s.requireSession(http.HandlerFunc(s.handleVaultItemDelete)))
+	mux.Handle("POST /vault/albums", s.requireSession(http.HandlerFunc(s.handleVaultAlbumCreate)))
+	mux.Handle("POST /vault/albums/{id}/rename", s.requireSession(http.HandlerFunc(s.handleVaultAlbumRename)))
+	mux.Handle("POST /vault/albums/{id}/delete", s.requireSession(http.HandlerFunc(s.handleVaultAlbumDelete)))
+	mux.Handle("GET /vault/albums/{id}/download", s.requireSession(http.HandlerFunc(s.handleVaultAlbumDownload)))
+	mux.Handle("POST /vault/from-library", s.requireSession(http.HandlerFunc(s.handleVaultFromLibrary)))
+
 	mux.Handle("GET /settings", s.requireSession(http.HandlerFunc(s.handleSettings)))
 	mux.Handle("POST /settings", s.requireSession(http.HandlerFunc(s.handleSettingsSave)))
 	mux.Handle("POST /settings/broker", s.requireSession(http.HandlerFunc(s.handleBrokerRedial)))
@@ -188,9 +233,54 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /album/{id}/grid-mode", s.requireSession(http.HandlerFunc(s.handleAlbumModeFromGrid)))
 	mux.Handle("POST /album/{id}/picks", s.requireSession(http.HandlerFunc(s.handlePicks)))
 	mux.Handle("POST /album/{id}/refresh", s.requireSession(http.HandlerFunc(s.handleAlbumItemRefresh)))
+	mux.Handle("POST /album/{id}/upload", s.requireSession(http.HandlerFunc(s.handleLocalAlbumUpload)))
+	mux.Handle("POST /album/{id}/rename", s.requireSession(http.HandlerFunc(s.handleLocalAlbumRename)))
+	mux.Handle("POST /album/{id}/delete", s.requireSession(http.HandlerFunc(s.handleLocalAlbumDelete)))
+	mux.Handle("POST /album/{id}/remove-item", s.requireSession(http.HandlerFunc(s.handleLocalAlbumRemoveItem)))
+	mux.Handle("GET /album/{id}/download", s.requireSession(http.HandlerFunc(s.handleAlbumDownload)))
 	mux.Handle("GET /thumb/{key}", s.requireSession(http.HandlerFunc(s.handleThumb)))
 	mux.Handle("GET /image/{key}", s.requireSession(http.HandlerFunc(s.handleImage)))
 	mux.Handle("GET /album/{id}/cover", s.requireSession(http.HandlerFunc(s.handleAlbumCover)))
+
+	// Mobile / JSON API v1 (Bearer token or session cookie).
+	mux.HandleFunc("POST /api/v1/login", s.handleAPILogin)
+	mux.Handle("POST /api/v1/logout", s.requireAPIAuth(http.HandlerFunc(s.handleAPILogout)))
+	mux.Handle("GET /api/v1/status", s.requireAPIAuth(http.HandlerFunc(s.handleAPIStatus)))
+	mux.Handle("POST /api/v1/sync", s.requireAPIAuth(http.HandlerFunc(s.handleAPISync)))
+	mux.Handle("GET /api/v1/photos", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotos)))
+	mux.Handle("GET /api/v1/albums", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumsList)))
+	mux.Handle("POST /api/v1/albums", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumCreate)))
+	mux.Handle("PATCH /api/v1/albums/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumPatch)))
+	mux.Handle("DELETE /api/v1/albums/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumDelete)))
+	mux.Handle("GET /api/v1/albums/{id}/items", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumItems)))
+	mux.Handle("POST /api/v1/albums/{id}/upload", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumUpload)))
+	mux.Handle("POST /api/v1/albums/{id}/items", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumAddItems)))
+	mux.Handle("DELETE /api/v1/albums/{id}/items/{key}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumRemoveItem)))
+	mux.Handle("GET /api/v1/albums/{id}/download", s.requireAPIAuth(http.HandlerFunc(s.handleAlbumDownload)))
+
+	mux.Handle("GET /api/v1/review", s.requireAPIAuth(http.HandlerFunc(s.handleAPIReview)))
+	mux.Handle("POST /api/v1/review/resolve", s.requireAPIAuth(http.HandlerFunc(s.handleAPIReviewResolve)))
+	mux.Handle("POST /api/v1/review/copies", s.requireAPIAuth(http.HandlerFunc(s.handleAPIReviewRemoveCopies)))
+	mux.Handle("POST /api/v1/review/link", s.requireAPIAuth(http.HandlerFunc(s.handleAPIReviewLinkCopies)))
+
+	mux.Handle("GET /api/v1/vault/status", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultStatus)))
+	mux.Handle("POST /api/v1/vault/init", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultInit)))
+	mux.Handle("POST /api/v1/vault/unlock", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultUnlock)))
+	mux.Handle("POST /api/v1/vault/lock", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultLock)))
+	mux.Handle("POST /api/v1/vault/recover", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultRecover)))
+	mux.Handle("POST /api/v1/vault/seal", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultSeal)))
+	mux.Handle("POST /api/v1/vault/upload", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultUpload)))
+	mux.Handle("GET /api/v1/vault/items", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultItems)))
+	mux.Handle("PATCH /api/v1/vault/items/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultItemPatch)))
+	mux.Handle("DELETE /api/v1/vault/items/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultItemDelete)))
+	mux.Handle("GET /api/v1/vault/albums", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultAlbumsList)))
+	mux.Handle("POST /api/v1/vault/albums", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultAlbumCreate)))
+	mux.Handle("PATCH /api/v1/vault/albums/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultAlbumPatch)))
+	mux.Handle("DELETE /api/v1/vault/albums/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultAlbumDelete)))
+	mux.Handle("POST /api/v1/vault/albums/{id}/items", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultAlbumAddItems)))
+	mux.Handle("DELETE /api/v1/vault/albums/{id}/items/{item_id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultAlbumRemoveItem)))
+	mux.Handle("GET /api/v1/vault/albums/{id}/download", s.requireAPIAuth(http.HandlerFunc(s.handleVaultAlbumDownload)))
+	mux.Handle("POST /api/v1/vault/from-library", s.requireAPIAuth(http.HandlerFunc(s.handleAPIVaultFromLibrary)))
 
 	// /status was the Google page before it had a name. Notifications and bookmarks still point
 	// at it, so it keeps answering — by sending the reader to where its contents now live.
@@ -210,6 +300,8 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	defer s.LockAllVaults()
+
 	server := &http.Server{
 		Addr:              s.cfg.Web.Listen,
 		Handler:           s.Handler(),
@@ -217,6 +309,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	}
 
 	go s.watchForChanges(ctx)
+	go s.sweepVaultSessions(ctx)
 
 	go func() {
 		<-ctx.Done()
@@ -269,14 +362,25 @@ func (s *Server) requireSessionForFragment(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) requireAPIAuth(next http.Handler) http.Handler {
+	return s.guardedBySession(next, func(w http.ResponseWriter, r *http.Request) {
+		writeVaultJSON(w, http.StatusUnauthorized, map[string]string{"error": "not authenticated"})
+	})
+}
+
 func (s *Server) guardedBySession(next http.Handler, reject http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(s.sessionCookieName())
-		if err != nil || !s.sessions.touch(cookie.Value) {
+		token := ""
+		if cookie, err := r.Cookie(s.sessionCookieName()); err == nil && cookie.Value != "" {
+			token = cookie.Value
+		} else if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+			token = strings.TrimSpace(authz[7:])
+		}
+		if token == "" || !s.sessions.touch(token) {
 			reject(w, r)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionContextKey, cookie.Value)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionContextKey, token)))
 	})
 }
 
@@ -303,6 +407,28 @@ func (s *Server) passwordHash() string {
 		return s.cfg.Web.PasswordHash
 	}
 	return cfg.Web.PasswordHash
+}
+
+func staticHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
+	raw, err := fs.ReadFile(assets, "static/manifest.webmanifest")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/manifest+json")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Write(raw)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

@@ -13,6 +13,8 @@ import (
 
 	"gpb/internal/auth"
 	"gpb/internal/gphotos"
+	"gpb/internal/store"
+	"gpb/internal/vault"
 )
 
 // thumbCacheSeconds is how long a browser may keep a thumbnail without asking again. A
@@ -125,6 +127,11 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if item.ThumbnailURL == "" && item.LocalPath != "" {
+		s.serveLocalThumb(w, r, item)
+		return
+	}
+
 	image, err := s.thumbs.Get(r.Context(), item.MediaKey, item.ThumbnailURL, s.images)
 	if err != nil {
 		// The grid lets go of a cell's image when the cell scrolls away; there is nobody to
@@ -139,8 +146,58 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	writeJPEG(w, image, thumbCacheSeconds)
+}
+
+func (s *Server) serveLocalThumb(w http.ResponseWriter, r *http.Request, item store.MediaItem) {
+	if cached, ok := s.thumbs.Peek(item.MediaKey); ok {
+		writeJPEG(w, cached, thumbCacheSeconds)
+		return
+	}
+	file, info, err := s.openInPool(item.LocalPath)
+	if err != nil {
+		s.servePlaceholder(w, r, http.StatusOK)
+		return
+	}
+	defer file.Close()
+
+	if info.Size() > vault.MaxThumbSourceBytes {
+		s.servePlaceholder(w, r, http.StatusOK)
+		return
+	}
+	var sniff [512]byte
+	n, readErr := io.ReadFull(file, sniff[:])
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		s.servePlaceholder(w, r, http.StatusOK)
+		return
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		s.servePlaceholder(w, r, http.StatusOK)
+		return
+	}
+	name := item.Filename
+	if name == "" {
+		name = item.LocalPath
+	}
+	_, kind := vault.ClassifyMedia(name, sniff[:n])
+	if kind != vault.KindPhoto {
+		s.servePlaceholder(w, r, http.StatusOK)
+		return
+	}
+	thumb, err := vault.GenerateThumbIfImage(file, kind)
+	if err != nil || len(thumb) == 0 {
+		s.servePlaceholder(w, r, http.StatusOK)
+		return
+	}
+	if err := s.thumbs.Put(item.MediaKey, thumb); err != nil {
+		log.Printf("web: caching local thumbnail for %s: %v", item.MediaKey, err)
+	}
+	writeJPEG(w, thumb, thumbCacheSeconds)
+}
+
+func writeJPEG(w http.ResponseWriter, image []byte, maxAgeSeconds int) {
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age="+strconv.Itoa(thumbCacheSeconds))
+	w.Header().Set("Cache-Control", "private, max-age="+strconv.Itoa(maxAgeSeconds))
 	w.Header().Set("Content-Length", strconv.Itoa(len(image)))
 	w.Write(image)
 }
@@ -150,7 +207,29 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 // shared photos with no name, and a cover is the only thing that tells them apart at a glance.
 func (s *Server) handleAlbumCover(w http.ResponseWriter, r *http.Request) {
 	album, err := s.store.Album(r.PathValue("id"))
-	if err != nil || album.CoverURL == "" {
+	if err != nil {
+		s.servePlaceholder(w, r, http.StatusNotFound)
+		return
+	}
+	if album.CoverURL == "" {
+		if album.Kind == store.AlbumLocal {
+			first, found, err := s.store.FirstDownloadedInAlbum(album.ID)
+			if err != nil || !found {
+				s.servePlaceholder(w, r, http.StatusNotFound)
+				return
+			}
+			if first.ThumbnailURL == "" && first.LocalPath != "" {
+				s.serveLocalThumb(w, r, first)
+				return
+			}
+			image, err := s.thumbs.Get(r.Context(), first.MediaKey, first.ThumbnailURL, s.images)
+			if err != nil {
+				s.servePlaceholder(w, r, http.StatusOK)
+				return
+			}
+			writeJPEG(w, image, coverCacheSeconds)
+			return
+		}
 		s.servePlaceholder(w, r, http.StatusNotFound)
 		return
 	}
@@ -164,12 +243,9 @@ func (s *Server) handleAlbumCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "image/jpeg")
 	// Covers get a shorter life than grid thumbnails: unlike a media key's image, an album's
 	// cover changes when its contents do.
-	w.Header().Set("Cache-Control", "private, max-age="+strconv.Itoa(coverCacheSeconds))
-	w.Header().Set("Content-Length", strconv.Itoa(len(image)))
-	w.Write(image)
+	writeJPEG(w, image, coverCacheSeconds)
 }
 
 const coverCacheSeconds = 24 * 60 * 60

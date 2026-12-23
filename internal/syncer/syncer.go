@@ -5,6 +5,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"slices"
@@ -26,6 +27,16 @@ type Source interface {
 	AlbumItems(ctx context.Context, albumID, pageToken string) (gphotos.ItemPage, error)
 	Timeline(ctx context.Context, pageToken string) (gphotos.ItemPage, error)
 	DownloadOriginal(ctx context.Context, mediaKey, albumID string, offset int64, w io.Writer) (gphotos.Download, error)
+}
+
+// Exclusions reports items moved into the encrypted vault so sync skips
+// listing and downloading them again, and records newly spotted duplicate keys
+// whose content hash matches an excluded file.
+type Exclusions interface {
+	Validate() error
+	HasMediaKey(mediaKey string) bool
+	HasSHA256(sha256Hex string) bool
+	Add(mediaKey, sha256Hex string) error
 }
 
 // Options are the politeness dials. Every default is chosen to be slow: the failure mode of
@@ -50,6 +61,8 @@ type Options struct {
 	// there is no backlog to be getting on with; after that the store always has more to offer
 	// than the workers can take.
 	AskAgainAfter time.Duration
+	// Exclusions is optional; nil disables vault exclusion checks.
+	Exclusions Exclusions
 }
 
 func DefaultOptions(poolDir, tempDir string) Options {
@@ -176,6 +189,14 @@ func (s *Syncer) Limiter() *rate.Limiter {
 	return s.limiter
 }
 
+func (s *Syncer) isExcludedKey(mediaKey string) bool {
+	return s.options.Exclusions != nil && s.options.Exclusions.HasMediaKey(mediaKey)
+}
+
+func (s *Syncer) isExcludedSHA256(sha256Hex string) bool {
+	return s.options.Exclusions != nil && s.options.Exclusions.HasSHA256(sha256Hex)
+}
+
 // Run performs one backup pass and always writes its report to the store, including on failure:
 // a run that died is more interesting than one that never happened.
 //
@@ -193,6 +214,12 @@ func (s *Syncer) Run(ctx context.Context) (Report, error) {
 	}
 	s.live.runID.Store(runID)
 	report := Report{RunID: runID, Outcome: store.OutcomeOK}
+
+	if s.options.Exclusions != nil {
+		if err := s.options.Exclusions.Validate(); err != nil {
+			return s.finish(report, fmt.Errorf("validating vault exclusions: %w", err))
+		}
+	}
 
 	if err := s.reclaimVanishedFiles(); err != nil {
 		return s.finish(report, err)

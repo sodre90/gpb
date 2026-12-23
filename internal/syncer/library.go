@@ -27,6 +27,7 @@ func (s *Syncer) listLibrary(ctx context.Context, library store.Album) (int, err
 	}
 
 	listed := 0
+	wireListed := 0
 	walkedItAll := false
 	var heldFrom time.Time
 	seen := map[string]bool{}
@@ -44,6 +45,10 @@ func (s *Syncer) listLibrary(ctx context.Context, library store.Album) (int, err
 
 		for _, item := range page.Items {
 			if olderThan(item, since) {
+				continue
+			}
+			wireListed++
+			if s.isExcludedKey(item.MediaKey) {
 				continue
 			}
 			if err := s.store.UpsertItem(toStoreItem(item), listedAt); err != nil {
@@ -64,7 +69,7 @@ func (s *Syncer) listLibrary(ctx context.Context, library store.Album) (int, err
 		if walkedPastTheBound(page.Items, since) {
 			break
 		}
-		if reached, held := knownGround(page.Items, members); newOnly && held {
+		if reached, held := knownGround(page.Items, members, s.isExcludedKey); newOnly && held {
 			heldFrom = reached
 			break
 		}
@@ -80,7 +85,7 @@ func (s *Syncer) listLibrary(ctx context.Context, library store.Album) (int, err
 	}
 
 	gone := departures(members, seen, vouchedFrom)
-	if err := s.reconcileLibrary(listed, gone, listedAt); err != nil {
+	if err := s.reconcileLibrary(wireListed, gone, listedAt); err != nil {
 		return listed, err
 	}
 	if heldFrom.IsZero() {
@@ -115,13 +120,15 @@ func walksNewOnly(library store.Album, now time.Time) bool {
 }
 
 // knownGround is where a walk looking only for what is new may stop: a page every item of which
-// the library held when the walk began. It answers the oldest capture on the page, which is as far
-// down as the walk can vouch for. A page with no dated item cannot say where in the timeline it
-// is, so it is no ground to stop on.
-func knownGround(page []gphotos.MediaItem, members map[string]time.Time) (time.Time, bool) {
+// the library held when the walk began or the vault excludes. It answers the oldest capture on
+// the page, which is as far down as the walk can vouch for. A page with no dated item cannot say
+// where in the timeline it is, so it is no ground to stop on.
+func knownGround(page []gphotos.MediaItem, members map[string]time.Time, isExcluded func(string) bool) (time.Time, bool) {
 	var oldest time.Time
 	for _, item := range page {
-		if _, held := members[item.MediaKey]; !held {
+		_, held := members[item.MediaKey]
+		excluded := isExcluded != nil && isExcluded(item.MediaKey)
+		if !held && !excluded {
 			return time.Time{}, false
 		}
 		if captured := item.LocalCaptureTime(); !captured.IsZero() && (oldest.IsZero() || captured.Before(oldest)) {

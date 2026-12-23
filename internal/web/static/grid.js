@@ -28,6 +28,34 @@
 
     // anchor is where the last plain click landed, which is what a shift-click measures from.
     let anchor = null;
+    // rangeMode lets touch users pick a range without a Shift key: tap Range select, tap the
+    // start photo, tap the end photo.
+    let rangeMode = false;
+    let rangeStart = null;
+    let rangeSelected = true;
+
+    const rangeWrap = tools.querySelector(".grid-ticktools");
+    const rangeButton = tools.querySelector("[data-range-toggle]");
+    if (rangeWrap && rangeButton && !rangeButton.dataset.rangeBound) {
+      rangeButton.dataset.rangeBound = "true";
+      rangeWrap.hidden = false;
+      rangeButton.addEventListener("click", () => {
+        rangeMode = !rangeMode;
+        rangeButton.setAttribute("aria-pressed", String(rangeMode));
+        if (!rangeMode) clearRangeStart();
+      });
+    }
+
+    function clearRangeStart() {
+      if (rangeStart) rangeStart.classList.remove("grid-range-start");
+      rangeStart = null;
+    }
+
+    function setRangeMode(on) {
+      rangeMode = on;
+      if (rangeButton) rangeButton.setAttribute("aria-pressed", String(on));
+      if (!on) clearRangeStart();
+    }
 
     grid.addEventListener("click", (event) => {
       const cell = event.target.closest(".grid-cell");
@@ -39,6 +67,28 @@
       // than the one box under the pointer. Space on a focused checkbox arrives here as a click
       // too, so the keyboard goes down exactly the same path and saves exactly the same way.
       event.preventDefault();
+
+      if (rangeMode) {
+        if (!rangeStart) {
+          rangeStart = cell;
+          rangeSelected = !ticked(cell);
+          cell.classList.add("grid-range-start");
+          anchor = cell;
+          return;
+        }
+        const from = rangeStart;
+        const selected = rangeSelected;
+        const affected = range(from, cell);
+        affected.forEach((each) => setTicked(each, selected));
+        setRangeMode(false);
+        anchor = cell;
+
+        const change = timeline
+          ? { range: { from: keyOf(from), to: keyOf(cell) }, selected: selected }
+          : { mediaKeys: affected.map(keyOf), selected: selected };
+        send(change, affected, !selected);
+        return;
+      }
 
       const selected = !ticked(cell);
       const ranged = event.shiftKey && anchor;

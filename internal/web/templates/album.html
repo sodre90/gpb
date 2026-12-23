@@ -37,8 +37,11 @@
   <div class="actions" id="picktools" data-album="{{.ID}}">
     <button type="button" data-scope="album" data-selected="true">Pick all {{count .Total}}</button>
     <button type="button" data-scope="album" data-selected="false">Clear all</button>
+    <span class="grid-ticktools" hidden>
+      <button type="button" data-range-toggle aria-pressed="false">Range select</button>
+    </span>
     <button type="submit" class="primary" id="savepicks">Save picks on this page</button>
-    <p class="muted small">Click a photo to pick it. Shift-click to pick a range.</p>
+    <p class="muted small">Tap or click a photo to pick it. Shift-click or turn on Range select to pick a range.</p>
   </div>
   {{end}}
 
@@ -47,7 +50,7 @@
        what stops a tab left open from clearing a pick made somewhere else since it rendered. */}}
   {{if .Picking}}{{range .Items}}<input type="hidden" name="shown" value="{{.MediaKey}}">{{end}}{{end}}
   {{template "pager" .}}
-  <div class="grid{{if .Picking}} grid-picking{{end}}" id="grid" {{template "timeline-data" .Timeline}}>
+  <div class="grid{{if .Picking}} grid-picking{{end}}" id="grid" {{template "timeline-data" .Timeline}}{{if .VaultReady}} data-vault-ready="1"{{end}}>
     {{range .Items}}{{template "gridcell" (.In "pick")}}{{end}}
   </div>
   {{template "pager" .}}
@@ -58,7 +61,9 @@
 </div>
 {{else}}
 <section class="empty">
-  {{if eq .UpstreamTotal 0}}
+  {{if .IsLocal}}
+    <p>This local album is empty. Upload photos or videos above to add them.</p>
+  {{else if eq .UpstreamTotal 0}}
     <p>Google says this album is empty.</p>
   {{else}}
     <p>Nothing listed for this album yet.</p>
@@ -82,6 +87,7 @@
 </p>
 
 <div class="actions">
+  {{if not .IsLocal}}
   <form method="post" action="/album/{{.ID}}/grid-mode" class="mode-form">
     <input type="hidden" name="page" value="{{.Page}}">
     <label for="grid-mode">Back up</label>
@@ -98,7 +104,46 @@
       <button type="submit">Refresh from Google</button>
     </form>
   {{end}}
+  {{end}}
+  {{if .BackedUp}}
+    <a class="btn" href="/album/{{.ID}}/download">Download album (.zip)</a>
+  {{end}}
 </div>
+
+{{if .IsLocal}}
+<section class="card albums-local-panel">
+  <h2>Upload photos &amp; videos</h2>
+  <p class="muted small">
+    Files added here stay on this server and are never uploaded to or read from Google Photos.
+  </p>
+  <form method="post" action="/album/{{.ID}}/upload" enctype="multipart/form-data" class="albums-upload-form">
+    <div class="dropzone">
+      <input type="file" id="local-upload-files" name="files" class="dropzone-input" multiple required>
+      <label for="local-upload-files" class="dropzone-area">
+        <span class="dropzone-title">Choose photos or videos to upload</span>
+        <span class="dropzone-hint">stored directly in this local album</span>
+      </label>
+    </div>
+    <div class="actions">
+      <button type="submit" class="primary">Upload to album</button>
+    </div>
+  </form>
+  <details class="albums-manage">
+    <summary class="small">Rename or delete local album</summary>
+    <div class="actions">
+      <form method="post" action="/album/{{.ID}}/rename" class="albums-rename-form">
+        <label class="sr-only" for="local-rename-title">New title</label>
+        <input type="text" id="local-rename-title" name="title" value="{{.Title}}" required>
+        <button type="submit">Rename</button>
+      </form>
+      <form method="post" action="/album/{{.ID}}/delete">
+        <button type="submit" class="error">Delete local album</button>
+      </form>
+    </div>
+    <p class="small muted">Deleting removes only the album grouping; backed-up Google Photos items are kept.</p>
+  </details>
+</section>
+{{end}}
 
 {{if and .Running (not .Listing)}}
   {{/* A grid that already has cells is never swapped under the reader, so a run that is adding
@@ -106,7 +151,7 @@
   <p class="banner" role="status">{{.Activity}} in progress — reload to see what it has walked so far.</p>
 {{end}}
 
-{{if not .Picking}}
+{{if and (not .IsLocal) (not .Picking)}}
 <p class="banner" role="status">
   {{if eq .Mode "all"}}Every item in this album is backed up — switch to “picked items” to choose
   individually.{{else}}This album is not backed up. Choose a mode above to start.{{end}}
@@ -120,8 +165,8 @@
 {{end}}
 
 {{end}}
-<script src="/static/saving.js" defer></script>
-<script src="/static/timeline.js" defer></script>
-<script src="/static/viewer.js" defer></script>
-<script src="/static/grid.js" defer></script>
+<script src="{{asset "/static/saving.js"}}" defer></script>
+<script src="{{asset "/static/timeline.js"}}" defer></script>
+<script src="{{asset "/static/viewer.js"}}" defer></script>
+<script src="{{asset "/static/grid.js"}}" defer></script>
 {{end}}

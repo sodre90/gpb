@@ -18,7 +18,12 @@
   {{if .OwnedByMe}}
     {{if .RemoteCanvas}}
       <p class="banner" role="status">Login browser started {{.StartedAt}}. Sign in below, then click Done.</p>
-      <iframe class="vnc" src="/novnc/vnc.html?autoconnect=true&resize=scale&path=reauth/ws" title="Google login browser"></iframe>
+      <div class="vnc-frame">
+        <div class="vnc-bar">
+          <button type="button" class="vnc-fullscreen" data-vnc-fullscreen aria-pressed="false">Full screen</button>
+        </div>
+        <iframe class="vnc" src="/novnc/vnc.html?autoconnect=true&resize=scale&path=reauth/ws" title="Google login browser"></iframe>
+      </div>
     {{else}}
       <p class="banner" role="status">Login browser started {{.StartedAt}}. A browser window has
          opened on this machine's screen — sign in there, then come back and click Done.</p>
@@ -79,4 +84,5 @@
 {{end}}
 
 {{end}}
+<script src="{{asset "/static/reauth.js"}}" defer></script>
 {{end}}

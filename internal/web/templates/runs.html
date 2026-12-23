@@ -30,30 +30,30 @@
   </thead>
   <tbody>
   {{range .History}}
-    <tr>
-      <td class="date">{{.StartedAt}}</td>
-      <td class="date runs-finished">{{if .Finished}}{{.FinishedAt}}<br><span class="muted">took {{.Duration}}</span>{{else}}—{{end}}</td>
-      <td>
+    <tr class="runs-entry">
+      <td class="date" data-label="Started">{{.StartedAt}}</td>
+      <td class="date runs-finished" data-label="Finished">{{if .Finished}}{{.FinishedAt}}<br><span class="muted">took {{.Duration}}</span>{{else}}—{{end}}</td>
+      <td data-label="Outcome">
         {{if .Finished}}<span class="outcome {{.Outcome}}">{{.Outcome}}</span>
         {{else if .StillGoing}}<span class="badge">still going</span>
         {{else}}<span class="badge warn">interrupted</span>{{end}}
       </td>
       {{if .Finished}}
-        <td class="num runs-listed">{{count .Listed}}</td>
-        <td class="num">{{count .Downloaded}}</td>
-        <td class="num runs-failed">{{count .Failed}}</td>
-        <td class="num runs-size">{{if .Size}}{{.Size}}{{else}}—{{end}}</td>
+        <td class="num runs-listed" data-label="Listed">{{count .Listed}}</td>
+        <td class="num" data-label="Downloaded">{{count .Downloaded}}</td>
+        <td class="num runs-failed" data-label="Failed">{{count .Failed}}</td>
+        <td class="num runs-size" data-label="Size">{{if .Size}}{{.Size}}{{else}}—{{end}}</td>
       {{else}}
-        <td class="num runs-listed">—</td><td class="num">—</td>
-        <td class="num runs-failed">—</td><td class="num runs-size">—</td>
+        <td class="num runs-listed" data-label="Listed">—</td><td class="num" data-label="Downloaded">—</td>
+        <td class="num runs-failed" data-label="Failed">—</td><td class="num runs-size" data-label="Size">—</td>
       {{end}}
     </tr>
     {{if .Interrupted}}
-    <tr><td></td><td colspan="6" class="runs-detail">Started and never finished: the daemon stopped
+    <tr class="runs-detail-row"><td class="runs-spacer"></td><td colspan="6" class="runs-detail">Started and never finished: the daemon stopped
       before it could say how it went. Nothing downloaded was lost; the next run picked up where
       it left off.</td></tr>
     {{end}}
-    {{with .Error}}<tr><td></td><td colspan="6" class="runs-detail wrap">{{.}}</td></tr>{{end}}
+    {{with .Error}}<tr class="runs-detail-row"><td class="runs-spacer"></td><td colspan="6" class="runs-detail wrap">{{.}}</td></tr>{{end}}
   {{end}}
   </tbody>
 </table>

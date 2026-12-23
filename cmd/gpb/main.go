@@ -34,6 +34,8 @@ usage:
                              copies, --link makes the rest one hardlinked file each
   gpb probe [--again-after D] <key|file>...
                              ask Google for items as a run would and say what came back; changes nothing
+  gpb vault <subcommand>     manage the encrypted vault (init, status, add, move, list,
+                             export, verify, passwd, recover, rotate-recovery, rm)
 `
 
 func main() {
@@ -77,6 +79,8 @@ func run(ctx context.Context, command string, args []string) error {
 		return runDuplicates(ctx, args)
 	case "probe":
 		return runProbe(ctx, args)
+	case "vault":
+		return runVault(ctx, args)
 	case "version", "--version":
 		fmt.Printf("gpb %s\n", version.Current)
 		return nil

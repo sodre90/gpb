@@ -1910,3 +1910,108 @@ Assistant's own MQTT Discovery so nothing has to be written in YAML at the other
   reason the broker gave. It stops nothing else: a house automation system is not a reason to
   stop backing photographs up, and it is also not a reason to make somebody restart the
   daemon after typing in the password it was waiting for.
+
+## 21. The encrypted vault (`internal/vault`)
+
+The regular backup pool is intentionally plaintext so it is browsable on disk and syncable
+unattended (§15). For sensitive media and arbitrary secret files (such as material kept in
+Google Photos' Locked Folder), `gpb` provides a separate passphrase-encrypted vault under
+`<photos>/vault/` (mode `0700`, configurable via `[vault].dir`), completely isolated from
+`media_items`, `/photos/albums/`, the plaintext thumbnail cache, logs, and MQTT.
+
+### Cryptography and container format
+
+Zero third-party cryptographic dependencies are added: everything uses Go 1.26's standard
+library (`crypto/hpke`, `crypto/hkdf`, `crypto/sha256`, `crypto/sha512`) and `golang.org/x/crypto`
+(`argon2`, `chacha20poly1305`), which was already in `go.mod`.
+
+- **Hybrid post-quantum KEM.** Vault keypairs use Go's stdlib `hpke.MLKEM1024P384()` (NIST
+  FIPS 203 Category 5 ML-KEM-1024 combined with P-384 per RFC 9180 / `draft-ietf-hpke-pq`),
+  delegating the hybrid combiner to the standard library. The 32-byte root seed is wrapped in
+  two XChaCha20-Poly1305 keyslots inside `vault.json`, each binding a canonical fixed-length
+  binary AAD covering `vault_id`, slot kind, KDF parameters, salt, and public key:
+  1. **Passphrase slot:** Argon2id (`128 MiB`, `t=3`, `p=1`, 32-byte salt), with strict bounds
+     validated before invoking the KDF so malformed headers cannot panic or OOM the process.
+     Serialized across the process via a shared Argon2 mutex alongside web login verification.
+  2. **Offline recovery slot:** 32 random bytes formatted as 56 Crockford Base32 characters
+     (14 groups of 4) carrying a 3-byte SHA-256 checksum for typo detection, stretched with
+     HKDF-SHA512. Shown once on initialization or rotation; `@media print` restricts printing
+     to the recovery card alone.
+- **Single-pass streaming blobs (`.gpbv`, magic `GPBVLT01`).** Each file derives a unique
+  32-byte `fileKey` via HPKE export-only mode (`HKDF-SHA512`, info bound to `vault_id` and
+  random 16-byte `item_id`). Metadata JSON (padded to 512-byte slabs) and optional in-memory
+  JPEG thumbnails (padded to 4 KiB slabs, decoded under a 2-slot semaphore and strict pixel
+  limits) precede 64 KiB `XChaCha20-Poly1305` body chunks with 1-byte lookahead so a zero-byte
+  chunk appears only for an empty file. A fixed 56-byte authenticated footer box records
+  `(plaintext_size, plaintext_sha256)` bound to `num_chunks`, followed by an unkeyed 32-byte
+  SHA-256 trailer over the ciphertext. This enables single-pass streaming encryption with
+  constant RAM, O(1) `io.ReadSeeker` HTTP Range seeking for videos, upfront truncation
+  detection before serving any Range byte, and locked bit-rot sweeps (`gpb vault verify`)
+  without a passphrase.
+- **Symmetrically authenticated index (`index.gpbv`, magic `GPBVIX01`).** Because anyone
+  holding `vault.json`'s public key can seal `.gpbv` files while locked, `index.gpbv` must
+  *not* use the public-key envelope. It is encrypted symmetrically under
+  `HKDF-SHA512(rootSeed, vault_id, "gpb-vault-v1-index-key", 32)` with a monotonic generation
+  counter in its AAD, and records each absorbed blob's `header_hash` so absorbed files cannot
+  be swapped or substituted while locked. `vault_id` is pinned in `/data/config.toml` so
+  locked sealing refuses a tampered `vault.json`, and `Init` refuses to overwrite an existing
+  vault when `vault.json` is missing.
+- **Seal-while-locked inbox and crash ordering.** Locked deposits land in `inbox/<id>.gpbv`
+  via atomic temp-fsync-rename. Unlocking absorbs `inbox/` by committing the updated
+  `index.gpbv` *before* renaming blobs into `blobs/`. Structural/cryptographic corruption
+  moves a poison-pill file to `quarantine/` (recoverable via `gpb vault quarantine restore`)
+  without blocking unlock, while transient I/O errors leave it in `inbox/`. Deletion unlinks
+  `inbox/<id>.gpbv` before saving `index.gpbv` and unlinking `blobs/<id>.gpbv` so a crash
+  cannot resurrect a deleted item.
+
+### Moving from the library and sync exclusions
+
+Moving a backed-up pool file (`gpb vault move` or the viewer's Vault control) seals the file
+first, verifies the sealed SHA-256 against the recorded hash before touching any plaintext,
+removes all matching same-SHA-256 pool copies and cached thumbnails (plus matching album cover
+caches), forgets the rows with SQLite `secure_delete=1`, truncates WAL frames via
+`PRAGMA wal_checkpoint(TRUNCATE)`, and rebuilds album symlinks.
+
+To prevent the next nightly sync from silently re-downloading a moved photo as plaintext,
+domain-separated HMAC-SHA256 tokens (`mk:<key>` and `sha256:<hex>`) are stored under private
+mode-0700 `/data/vault/` (separate from `/photos/vault/`). `syncer` validates exclusions at
+run start and fails **closed** if `exclusions.dat` exists without a valid `exclusion.key`.
+Listing skips excluded keys while passing the pre-exclusion wire count to drift/reconcile
+checks and counting excluded keys as `knownGround` so `new_only` still stops early; download
+discards any newly discovered duplicate `media_key` matching an excluded `sha256` before
+committing to `pool/`.
+
+### Web access, mobile UX, and honest limits
+
+- **Transport and session isolation.** Web unlock, setup, recovery, and uploads require HTTPS
+  (`r.TLS != nil`) or direct non-container loopback (`127.0.0.1`/`::1` when not inside a
+  container listening on a wildcard address, because Podman `slirp4netns` / Docker proxies can
+  present external LAN traffic as `127.0.0.1`), unless explicitly opted into via
+  `vault.allow_http_unlock`. Unlocked vault handles live in memory per web session, auto-lock
+  after `vault.auto_lock` (default 15m, updated only on `/vault/*` requests, swept every 30s,
+  and cleared from the browser on expiry and bfcache `pageshow`), and lock immediately on
+  logout, restart, credential change, or daemon exit. Failed passphrase attempts persist in
+  `/data/vault/guard.json` before KDF execution so restarting the container cannot bypass
+  lockout.
+- **Media hardening.** Decrypted responses carry `Cache-Control: no-store`, `nosniff`,
+  `Referrer-Policy: no-referrer`, and no plaintext-hash `ETag`. Active formats (HTML, SVG,
+  XML, JS) are never served inline: anything outside a strict raster/video/audio allowlist is
+  forced to `application/octet-stream` with `Content-Disposition: attachment` and
+  `Content-Security-Policy: default-src 'none'; sandbox`.
+- **Honest limits (containment, not theatre).** (1) While unlocked, the root seed sits in RAM
+  (held in an `mmap`/`mlock` + `MADV_DONTDUMP` page as defense-in-depth, though Go's heap
+  copies during transient HPKE calls cannot be guaranteed zeroed). (2) `index.gpbv` generation
+  is authenticated against tampering but not anchored to an external monotonic counter, so an
+  attacker with full disk write access can roll back the whole vault directory to an older
+  snapshot. (3) `exclusion.key` lives in `/data/vault/` so unattended sync can read it while
+  locked; an attacker who compromises `/data/profile` can test Google `media_key`s against it.
+  (4) `gpb` never deletes from Google Photos, so moving a photo from the library removes only
+  local plaintext — the upstream copy remains in Google Photos until deleted there.
+- **Mobile-first web UI.** Across all pages (not just `/vault`), navigation switches to a
+  horizontally scrollable 44px touch strip on narrow viewports, album/bundle/run tables stack
+  cleanly without horizontal overflow at 360px/430px/768px (verified in headless Chrome by
+  `TestMobileNoHorizontalOverflow`), inputs step up to `1rem` on mobile/coarse pointers to
+  prevent iOS focus zoom, `.grid-expand` stays visible on touch devices, picking grids offer a
+  touch **Range select** toggle alongside Shift-click, both lightbox viewers support swipe,
+  pinch-to-zoom, double-tap zoom, and `playsInline` video, and `/reauth` provides a mobile
+  full-screen toggle for the noVNC frame.
