@@ -7,6 +7,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -247,10 +249,12 @@ fun MainScaffold(
             }
         }
     ) { innerPadding ->
+        val roomForTheTabs = PaddingValues(bottom = innerPadding.calculateBottomPadding())
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = innerPadding.calculateBottomPadding())
+                .padding(roomForTheTabs)
+                .consumeWindowInsets(roomForTheTabs)
         ) {
             when (state.activeTab) {
                 MainTab.Photos -> PhotosScreen(

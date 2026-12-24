@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The Android app goes to the next photo when you swipe.** An open photo took every drag for
+  itself, zoomed in or not, in the library and in the vault alike. Now it does so only while it is
+  zoomed in.
+- **The empty strip above the app's tabs is gone.** Every screen left room for the phone's own
+  navigation bar a second time.
+
 ## 0.7.0 — 2026-12-24
 
 - **Photos can be searched by what is in them.** The Photos page gets a **What** box beside

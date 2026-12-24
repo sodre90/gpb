@@ -4,8 +4,11 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -34,7 +37,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -172,6 +179,37 @@ fun GpbLogoMark(size: Dp = 72.dp, modifier: Modifier = Modifier) {
     }
 }
 
+private const val DOUBLE_TAP_ZOOM = 2.6f
+private const val TOO_LITTLE_ZOOM_TO_NOTICE = 1.1f
+
+// detectTransformGestures would do this, but it takes one-finger drags as well, and the pager around
+// a picture that is not zoomed in needs those to go to the next one.
+private suspend fun PointerInputScope.detectZoomAndPan(
+    isZoomedIn: () -> Boolean,
+    onGesture: (pan: Offset, zoom: Float) -> Unit,
+    onRelease: () -> Unit
+) = awaitEachGesture {
+    var dragged = Offset.Zero
+
+    awaitFirstDown(requireUnconsumed = false)
+    do {
+        val event = awaitPointerEvent()
+        val isPinching = event.changes.count { it.pressed } > 1
+        if (isZoomedIn()) dragged += event.calculatePan()
+        val isPanning = isZoomedIn() && dragged.getDistance() >= viewConfiguration.touchSlop
+
+        if (isPinching || isPanning) {
+            onGesture(event.calculatePan(), event.calculateZoom())
+            event.changes.filter { it.positionChanged() }.forEach { it.consume() }
+        }
+        val isPageTurning = !isPinching && !isPanning && isConsumedByThePager()
+    } while (!isPageTurning && event.changes.any { it.pressed })
+    onRelease()
+}
+
+private suspend fun AwaitPointerEventScope.isConsumedByThePager() =
+    awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }
+
 @Composable
 fun ZoomableImage(
     imageUrl: String,
@@ -184,6 +222,11 @@ fun ZoomableImage(
     var scale by remember(imageUrl) { mutableFloatStateOf(1f) }
     var offset by remember(imageUrl) { mutableStateOf(Offset.Zero) }
 
+    fun showWhole() {
+        scale = 1f
+        offset = Offset.Zero
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -191,30 +234,24 @@ fun ZoomableImage(
                 detectTapGestures(
                     onTap = { onSingleTap?.invoke() },
                     onDoubleTap = {
-                        if (scale > 1.2f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = 2.6f
-                        }
+                        if (scale > 1f) showWhole() else scale = DOUBLE_TAP_ZOOM
                     }
                 )
             }
             .pointerInput(imageUrl) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                    if (nextScale > 1f) {
-                        val maxOffsetX = (size.width * (nextScale - 1f)) / 2f
-                        val maxOffsetY = (size.height * (nextScale - 1f)) / 2f
+                detectZoomAndPan(
+                    isZoomedIn = { scale > 1f },
+                    onGesture = { pan, zoom ->
+                        scale = (scale * zoom).coerceIn(1f, 5f)
+                        val maxOffsetX = (size.width * (scale - 1f)) / 2f
+                        val maxOffsetY = (size.height * (scale - 1f)) / 2f
                         offset = Offset(
                             x = (offset.x + pan.x).coerceIn(-maxOffsetX, maxOffsetX),
                             y = (offset.y + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
                         )
-                    } else {
-                        offset = Offset.Zero
-                    }
-                    scale = nextScale
-                }
+                    },
+                    onRelease = { if (scale < TOO_LITTLE_ZOOM_TO_NOTICE) showWhole() }
+                )
             },
         contentAlignment = Alignment.Center
     ) {
