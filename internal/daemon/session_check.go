@@ -102,9 +102,9 @@ func (d *Daemon) CheckSession(reason string) error {
 	return nil
 }
 
-// backgroundCheckTimeout has to outlast both of the warmup's attempts, sandboxed and then
-// --no-sandbox: a deadline that runs out first records nothing, so the page never learns how the
-// check went.
+// backgroundCheckTimeout has to outlast every attempt a warmup can make, the first, the one with
+// --no-sandbox and the one after Google was not reached: a deadline that runs out first records
+// nothing, so the page never learns how the check went.
 func (d *Daemon) backgroundCheckTimeout() time.Duration {
-	return 2*d.cfg.Browser.WarmupTimeout.Duration + time.Minute
+	return auth.WarmupAttempts*d.cfg.Browser.WarmupTimeout.Duration + time.Minute
 }

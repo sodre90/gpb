@@ -51,13 +51,13 @@ type Session struct {
 }
 
 func newSession(raw []*network.Cookie, wiz map[string]any, userAgent string, now time.Time) (*Session, error) {
+	if !hasAccountCookie(raw) {
+		return nil, ErrNoAccountCookie
+	}
+
 	token, ok := wizTokenFrom(wiz)
 	if !ok {
 		return nil, ErrNoToken
-	}
-
-	if !hasAccountCookie(raw) {
-		return nil, ErrNoAccountCookie
 	}
 
 	cookies := make([]*http.Cookie, 0, len(raw))

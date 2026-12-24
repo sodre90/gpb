@@ -55,13 +55,14 @@ func TestRedactURLDropsQueryStrings(t *testing.T) {
 }
 
 func TestNewSessionRequiresToken(t *testing.T) {
-	if _, err := newSession(nil, map[string]any{}, "UA", time.Now()); err != ErrNoToken {
+	signedIn := []*network.Cookie{{Name: "SID", Value: "real", Domain: ".google.com", Path: "/"}}
+	if _, err := newSession(signedIn, map[string]any{}, "UA", time.Now()); err != ErrNoToken {
 		t.Errorf("a page shell without SNlM0e gave err=%v, want ErrNoToken", err)
 	}
-	if _, err := newSession(nil, map[string]any{wizTokenField: ""}, "UA", time.Now()); err != ErrNoToken {
+	if _, err := newSession(signedIn, map[string]any{wizTokenField: ""}, "UA", time.Now()); err != ErrNoToken {
 		t.Errorf("an empty SNlM0e was accepted")
 	}
-	if _, err := newSession(nil, map[string]any{wizTokenField: 42}, "UA", time.Now()); err != ErrNoToken {
+	if _, err := newSession(signedIn, map[string]any{wizTokenField: 42}, "UA", time.Now()); err != ErrNoToken {
 		t.Errorf("a non-string SNlM0e was accepted")
 	}
 }
@@ -262,6 +263,92 @@ func TestASignInPageLandingIsRecordedAsAuthRequired(t *testing.T) {
 	}
 	if _, held := manager.Session(); held {
 		t.Error("a session Google refused was kept")
+	}
+}
+
+func TestAPageWithoutATokenMeansSignedOutOnlyWhenGoogleSentIt(t *testing.T) {
+	const signedOutPage = "https://photos.google.com/login"
+	answeredByGoogle := &network.Response{Status: http.StatusOK, URL: photosURL}
+	storedPhotosPage := &network.Response{Status: http.StatusOK, URL: photosURL, FromDiskCache: true}
+	faviconFromGoogle := &network.Response{Status: http.StatusMovedPermanently, URL: photosURL + "favicon.ico"}
+	signedOutByGoogle := &network.Response{Status: http.StatusOK, URL: signedOutPage}
+	signedIn := []*network.Cookie{{Name: "SID", Value: "x"}}
+
+	cases := map[string]struct {
+		cookies   []*network.Cookie
+		location  string
+		documents []*network.Response
+		want      error
+	}{
+		"google sent the page":             {signedIn, photosURL, []*network.Response{answeredByGoogle}, ErrAuthRequired},
+		"chrome had it stored":             {signedIn, photosURL, []*network.Response{storedPhotosPage, faviconFromGoogle}, errGoogleNotReached},
+		"google answered after the store":  {signedIn, photosURL, []*network.Response{storedPhotosPage, answeredByGoogle}, ErrAuthRequired},
+		"the stored page led to a new one": {signedIn, signedOutPage, []*network.Response{storedPhotosPage, signedOutByGoogle}, ErrAuthRequired},
+		"no account is signed in":          {nil, photosURL, []*network.Response{storedPhotosPage}, ErrAuthRequired},
+	}
+
+	for name, test := range cases {
+		trail := newDocumentTrail()
+		for _, document := range test.documents {
+			trail.record(document)
+		}
+		_, err := newSession(test.cookies, map[string]any{}, "Chrome", time.Now())
+
+		if got := missingSession(err, trail.cameFromCache(test.location)); !errors.Is(got, test.want) {
+			t.Errorf("%s: the verdict is %q, want %q", name, got, test.want)
+		}
+	}
+}
+
+func warmupAnswering(verdicts ...error) (attempt warmupAttempt, sandboxesOff *[]bool) {
+	sandboxesOff = &[]bool{}
+	return func(_ context.Context, noSandbox bool) (*Session, error) {
+		verdict := verdicts[len(*sandboxesOff)]
+		*sandboxesOff = append(*sandboxesOff, noSandbox)
+		if verdict != nil {
+			return nil, verdict
+		}
+		return &Session{token: "token"}, nil
+	}, sandboxesOff
+}
+
+// Chrome holds a whole Google account here, so its sandbox goes only when the browser itself is
+// what failed. Seen on 2026-12-24: a network that was still settling cost the daemon the sandbox
+// for as long as it ran.
+func TestOnlyABrowserThatFailsLosesItsSandbox(t *testing.T) {
+	networkChanged := browserFailure(errors.New("page load error net::ERR_NETWORK_CHANGED"))
+	noUsableSandbox := browserFailure(errors.New("chrome failed to start: No usable sandbox!"))
+	slowStart := browserFailure(errors.New("websocket url timeout reached"))
+	signedOut := fmt.Errorf("%w: %v", ErrAuthRequired, ErrNoToken)
+
+	cases := map[string]struct {
+		verdicts     []error
+		sandboxesOff []bool
+		want         error
+	}{
+		"healthy":                            {[]error{nil}, []bool{false}, nil},
+		"signed out":                         {[]error{signedOut}, []bool{false}, ErrAuthRequired},
+		"network changed once":               {[]error{networkChanged, nil}, []bool{false, false}, nil},
+		"network stays away":                 {[]error{networkChanged, networkChanged}, []bool{false, false}, errGoogleNotReached},
+		"network changed, then signed out":   {[]error{networkChanged, signedOut}, []bool{false, false}, ErrAuthRequired},
+		"no sandbox to be had":               {[]error{noUsableSandbox, nil}, []bool{false, true}, nil},
+		"network changed, then a slow start": {[]error{networkChanged, slowStart}, []bool{false, false}, slowStart},
+		"no sandbox, then network changed":   {[]error{noUsableSandbox, networkChanged, nil}, []bool{false, true, true}, nil},
+	}
+
+	for name, test := range cases {
+		manager := NewManager(t.TempDir(), config.Defaults().Browser)
+		attempt, sandboxesOff := warmupAnswering(test.verdicts...)
+
+		if _, err := manager.warmupWithRetries(t.Context(), attempt); !errors.Is(err, test.want) {
+			t.Errorf("%s: the warmup ended with %v, want %v", name, err, test.want)
+		}
+		if !slices.Equal(*sandboxesOff, test.sandboxesOff) {
+			t.Errorf("%s: the attempts ran without a sandbox as %v, want %v", name, *sandboxesOff, test.sandboxesOff)
+		}
+		if got, want := manager.usingNoSandbox(), slices.Contains(test.sandboxesOff, true); got != want {
+			t.Errorf("%s: the sandbox was left off = %v, want %v", name, got, want)
+		}
 	}
 }
 

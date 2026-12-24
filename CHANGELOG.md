@@ -27,6 +27,10 @@
   showing it, and the pictures the phone had cached are cleared, as they now are when you log out.
 - **Enter in a settings field saves.** With an MQTT broker set, it asked the broker to connect again
   and dropped what had been typed.
+- **A network that changes under the Google check no longer looks like a sign-out.** It could happen
+  in the first seconds after a container starts: gpb asked you to sign in again although nothing
+  was wrong, or ran Chrome without its sandbox until the next restart. It now tries the page once
+  more and leaves the sandbox alone.
 
 ## 0.6.1 — 2026-12-24
 

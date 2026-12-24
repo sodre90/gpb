@@ -529,6 +529,15 @@ func exportSession(ctx context.Context) (Session, error) {
   `connect_timeout`, with `warmup_timeout` bounding a whole attempt. When only the next keepalive tried again, a slow start kept the
   "needs attention" warning on for up to twelve hours, and a press of "Check now" cleared it
   every time.
+- **A page Google did not send is not a verdict.** A container on a bridge network finishes
+  setting up its IPv6 address about 1.7 s after it starts, and Chrome treats that as a changed
+  network, just as the startup warmup is loading its page. Measured 2026-12-24 on the home
+  server, the first day gpb shared a network with its search and face services: one restart lost
+  the page to `ERR_NETWORK_CHANGED`, and one got the copy Photos had stored in the browser, which
+  has no batchexecute token. The first turned Chrome's sandbox off until the next restart; the
+  second was reported as a sign-out, which nothing checks again for twelve hours. Both now count
+  as a Google that was not reached: the warmup is tried once more straight away with the sandbox
+  as it was, and after that it is a check that could not be made.
 - **Sync-time flow.** Every sync run begins with a warmup, so the HTTP client always
   starts with fresh cookies and a fresh `at` token.
 - **Staleness detection in the HTTP client.** Mid-run, credentials are considered stale
@@ -1220,6 +1229,8 @@ moves to another address.
   journal are all from the Chromium image. The retry stays in the code — it costs one failed
   start on a host that needs it — and `Manager.Status().UsingNoSandbox` still reports which path
   a given deployment took, which is now the honest way to answer this rather than assuming.
+  A page load that Chrome itself reports as failed on the network does not trigger it; a warmup
+  that runs out of time still does.
 - **Quadlet unit**, at `~/.config/containers/systemd/gpb.container` for the deploying
   user:
 

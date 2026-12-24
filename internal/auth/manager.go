@@ -28,6 +28,7 @@ const (
 	browserCloseTimeout = 10 * time.Second
 	signInHost          = "accounts.google.com"
 	rejectedMarker      = "signin/rejected"
+	pageLoadFailure     = "page load error net::"
 
 	// The warmup gets a display of its own rather than sharing the login browser's. The two
 	// never run at once — the profile lock sees to that — but an Xvfb outliving either would
@@ -37,6 +38,12 @@ const (
 )
 
 var ErrAuthRequired = errors.New("google session requires interactive re-authentication")
+
+// errGoogleNotReached means the browser ran but Google never answered it. A container on a
+// bridge network finishes setting up its address some two seconds after it starts, which is
+// while the first warmup loads its page: Chrome then drops the load with ERR_NETWORK_CHANGED,
+// or shows the copy of the page Photos had stored, which carries no token.
+var errGoogleNotReached = errors.New("google photos was not reached")
 
 type State string
 
@@ -209,13 +216,7 @@ func (m *Manager) runWarmup(ctx context.Context) (*Session, error) {
 	}
 	defer m.ReleaseProfile()
 
-	session, err := m.attemptWarmup(ctx, m.usingNoSandbox())
-
-	if err != nil && !errors.Is(err, ErrAuthRequired) && ctx.Err() == nil && !m.usingNoSandbox() {
-		log.Printf("auth: warmup failed (%v); retrying with --no-sandbox", err)
-		m.setNoSandbox()
-		session, err = m.attemptWarmup(ctx, true)
-	}
+	session, err := m.warmupWithRetries(ctx, m.attemptWarmup)
 
 	// A warmup the caller abandoned — shutdown, or a sync run cancelled from the UI — is no
 	// evidence about the session. Recording it would blame Google for our own cancellation,
@@ -227,6 +228,31 @@ func (m *Manager) runWarmup(ctx context.Context) (*Session, error) {
 
 	m.record(session, err)
 	return session, err
+}
+
+// WarmupAttempts is the most times one warmup can start the browser.
+const WarmupAttempts = 3
+
+type warmupAttempt func(ctx context.Context, noSandbox bool) (*Session, error)
+
+func (m *Manager) warmupWithRetries(ctx context.Context, attempt warmupAttempt) (*Session, error) {
+	session, err := attempt(ctx, m.usingNoSandbox())
+
+	if sandboxMayBeToBlame(err) && ctx.Err() == nil && !m.usingNoSandbox() {
+		log.Printf("auth: warmup failed (%v); retrying with --no-sandbox", err)
+		m.setNoSandbox()
+		session, err = attempt(ctx, true)
+	}
+
+	if errors.Is(err, errGoogleNotReached) && ctx.Err() == nil {
+		log.Printf("auth: warmup failed (%v); trying once more", err)
+		session, err = attempt(ctx, m.usingNoSandbox())
+	}
+	return session, err
+}
+
+func sandboxMayBeToBlame(err error) bool {
+	return err != nil && !errors.Is(err, ErrAuthRequired) && !errors.Is(err, errGoogleNotReached)
 }
 
 func (m *Manager) attemptWarmup(ctx context.Context, noSandbox bool) (*Session, error) {
@@ -270,7 +296,7 @@ func (m *Manager) attemptWarmup(ctx context.Context, noSandbox bool) (*Session, 
 		chromedp.Evaluate("window.WIZ_global_data || {}", &wiz),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("browser warmup: %w", err)
+		return nil, browserFailure(err)
 	}
 
 	cookies, err := readCookies(browserCtx)
@@ -285,9 +311,23 @@ func (m *Manager) attemptWarmup(ctx context.Context, noSandbox bool) (*Session, 
 
 	session, err := newSession(cookies, wiz, userAgent, time.Now())
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAuthRequired, err)
+		return nil, missingSession(err, trail.cameFromCache(location))
 	}
 	return session, nil
+}
+
+func browserFailure(err error) error {
+	if strings.Contains(err.Error(), pageLoadFailure) {
+		return fmt.Errorf("%w: %v", errGoogleNotReached, err)
+	}
+	return fmt.Errorf("browser warmup: %w", err)
+}
+
+func missingSession(err error, pageFromCache bool) error {
+	if errors.Is(err, ErrNoToken) && pageFromCache {
+		return fmt.Errorf("%w: chrome showed the copy of the page it had stored", errGoogleNotReached)
+	}
+	return fmt.Errorf("%w: %v", ErrAuthRequired, err)
 }
 
 // closeBrowserCleanly asks Chrome to shut itself down instead of letting chromedp's cancel
@@ -361,12 +401,17 @@ func logWarmupObservation(location string, wiz map[string]any, cookies []*networ
 // photos.google.com and a 200 on it that then hands off in script land in the same place but
 // mean different things, and only the first says the session was refused at the edge.
 type documentTrail struct {
-	mu    sync.Mutex
-	steps []string
+	mu        sync.Mutex
+	steps     []string
+	fromCache map[string]bool
+}
+
+func newDocumentTrail() *documentTrail {
+	return &documentTrail{fromCache: map[string]bool{}}
 }
 
 func followTheDocuments(browserCtx context.Context) *documentTrail {
-	trail := &documentTrail{}
+	trail := newDocumentTrail()
 	chromedp.ListenTarget(browserCtx, func(event any) {
 		switch event := event.(type) {
 		case *network.EventRequestWillBeSent:
@@ -391,6 +436,13 @@ func (t *documentTrail) record(response *network.Response) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.steps = append(t.steps, step)
+	t.fromCache[response.URL] = response.FromDiskCache
+}
+
+func (t *documentTrail) cameFromCache(location string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.fromCache[location]
 }
 
 func (t *documentTrail) String() string {
