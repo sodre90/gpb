@@ -645,31 +645,41 @@ func testSessionStore(t *testing.T, idleTTL time.Duration) *sessionStore {
 }
 
 func TestSessionsExpireWhenIdle(t *testing.T) {
-	sessions := testSessionStore(t, 20*time.Millisecond)
+	sessions := testSessionStore(t, time.Hour)
+	useSessionAt(t, sessions, "in use", time.Now().Add(-59*time.Minute))
+	useSessionAt(t, sessions, "left alone", time.Now().Add(-61*time.Minute))
 
-	id, err := sessions.create()
-	if err != nil {
-		t.Fatalf("create: %v", err)
+	if !sessions.touch("in use") {
+		t.Error("a session used within its idle window was rejected")
 	}
-	if !sessions.touch(id) {
-		t.Fatal("a fresh session was rejected")
-	}
-
-	time.Sleep(40 * time.Millisecond)
-	if sessions.touch(id) {
-		t.Fatal("an idle session survived past its TTL")
+	if sessions.touch("left alone") {
+		t.Error("an idle session survived past its TTL")
 	}
 }
 
 func TestTouchSlidesTheIdleWindow(t *testing.T) {
-	sessions := testSessionStore(t, 60*time.Millisecond)
-	id, _ := sessions.create()
+	sessions := testSessionStore(t, time.Hour)
+	halfAnHourAgo := time.Now().Add(-30 * time.Minute)
+	useSessionAt(t, sessions, "in use", halfAnHourAgo)
 
-	for range 4 {
-		time.Sleep(20 * time.Millisecond)
-		if !sessions.touch(id) {
-			t.Fatal("an actively used session expired")
-		}
+	if !sessions.touch("in use") {
+		t.Fatal("an actively used session expired")
+	}
+
+	usedSince, err := sessions.db.WebSessionIsLive(
+		fingerprint("in use"), halfAnHourAgo.Add(time.Minute), halfAnHourAgo.Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("reading the session: %v", err)
+	}
+	if !usedSince {
+		t.Error("touching a session left its idle window where it was")
+	}
+}
+
+func useSessionAt(t *testing.T, sessions *sessionStore, id string, at time.Time) {
+	t.Helper()
+	if err := sessions.db.StartWebSession(fingerprint(id), at); err != nil {
+		t.Fatalf("starting a session: %v", err)
 	}
 }
 
