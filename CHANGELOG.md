@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-24
 
 - **Photos can be searched by what is in them.** The Photos page gets a **What** box beside
   **Where**: type "a dog on a beach" and it shows the 200 photos and videos closest to that, best

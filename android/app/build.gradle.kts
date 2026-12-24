@@ -5,7 +5,7 @@ plugins {
 }
 
 // The app is released with the server and carries its version; scripts/release.sh moves this line.
-val gpbVersion = "0.6.1"
+val gpbVersion = "0.7.0"
 
 fun versionCodeOf(version: String): Int {
     val (major, minor, patch) = version.split(".").map(String::toInt)
