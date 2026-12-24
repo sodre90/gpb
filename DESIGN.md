@@ -682,7 +682,7 @@ followed album is downloaded once and recorded once.
   .tmp/                           (same filesystem, for atomic rename)
 /data/                            (state volume — small, private, mode 0700)
   state.db  state.db-wal
-  state.backup.db                 (weekly VACUUM INTO copy, §14)
+  state.backup.db                 (VACUUM INTO copy, weekly and after an erasure, §14)
   chrome/                         (Google Chrome, fetched on the first start, §13)
   profile/                        (Chrome user data dir)
   cache/thumbs/                   (grid thumbnails; disposable, LRU-capped, §11)
@@ -1017,6 +1017,10 @@ session cookies. So:
   requests). Upstream failure returns a placeholder image and caches nothing.
 - **One size only:** grid-sized, `=w256-h256`. No full-resolution proxying — this keeps the
   subsystem one directory of small JPEGs instead of a second download pipeline.
+  *Amended 2026-12-24 (§23):* there is one size in this cache, but no longer only one size asked
+  of Google. When search or faces look at a HEIC, a video or a file that does not decode here, and
+  when a person's cover is cut from one, gpb asks for a rendition of up to 1440 px. It is used and
+  dropped, never written to this cache.
 - **Cache:** `/data/cache/thumbs/<2-hex-shard>/<sha256 of media key>.jpg`. Thumbnails are
   immutable per media key, so entries never expire on content grounds — only for space.
   Sizing: ~15–25 KB each, so a fully-browsed 10⁵-item library tops out around 2–2.5 GB, but
@@ -1037,6 +1041,14 @@ session cookies. So:
   albums cost Google nothing. What it deliberately does not do: pre-fetch thumbnails for
   unbrowsed albums during sync runs — that would multiply automated request volume for
   speculative benefit.
+  *Amended 2026-12-24 (§23):* "only while a human is scrolling" now holds for thumbnails and no
+  longer for every picture gpb asks Google for. Once search or faces are on, the sweep asks for
+  what it cannot decode itself with nobody watching. That traffic is kept small instead: its own
+  bucket at one request a second, none while a backup runs, and none for the rest of a round once
+  Google has said that asking is pointless. A library's HEICs and videos are normally asked for
+  once each: again when the two services look at them at different times, when one of them starts
+  over (another search model, face data deleted), when one that could not be opened is retried a
+  week later, and when a cover is cut from one.
 
 ## 11a. Where a photo was taken (added 2026-09-14)
 
@@ -1068,7 +1080,8 @@ library looks exactly like a search that does not work.
 
 A name typed into the Photos page is turned into a box on the map by one query to a Nominatim
 server, OpenStreetMap's public one by default (`[places] lookup_url`). It is the one server
-this program talks to that is not Google, and what it is sent is the name that was typed and
+that is not Google which this program talks to without having been given its address (the two of
+§23 get nothing until they are), and what it is sent is the name that was typed and
 nothing else — no coordinate, no photo, no account; the public server's policy of one request a
 second and an identifying agent is kept. The answer is remembered in the `places` table, found
 or not, so a name is asked once. An empty URL turns the search off and the page offers none.
@@ -1121,6 +1134,15 @@ requests_per_second = 8.0
 [places]
 lookup_url = "https://nominatim.openstreetmap.org/search"   # a name → a box on the map; empty = no search
 
+[search]
+url     = ""                  # an OpenAI-style embeddings server that takes pictures; empty = off (§23)
+model   = "embeddinggemma-2"  # another model means looking at the whole library again
+api_key = ""                  # sent as a bearer token, and kept here in the clear like the MQTT one
+
+[faces]
+url   = ""                    # Immich's machine-learning server; empty = off. It has no password
+model = "buffalo_l"           # faces stored from one model cannot be compared with another's
+
 [notify]
 command = ""   # e.g. "/data/hooks/notify.sh"; argv: <event> <message>
 
@@ -1147,7 +1169,7 @@ Which settings are re-read as they are used and which wait for a restart is not 
 settings page states it per field, because a page that silently accepts a change nothing acts on
 is worse than one that refuses it. Re-read live: the backup time, the broker settings, the
 password. Read at startup: the keepalive interval, the limits, the thumbnail cache, the notify
-hook, and encryption — which is the one people meet, since its whole effect is that the page
+hook, the search and face services, and encryption — which is the one people meet, since its whole effect is that the page
 moves to another address.
 
 ## 13. Deployment: the image, the Quadlet unit, and Compose
@@ -1363,6 +1385,14 @@ It writes `state.backup.db.part` and renames, so last week's copy is never remov
 week's is known to have worked. A failure logs and fires the notify hook: a backup that fails
 silently is not a backup.
 
+*A copy is also taken when something has been erased (added 2026-12-24),* whatever the age of the
+last one, because that one still holds it: what search and faces stored about a photo moved to the
+vault or removed by `gpb duplicates`, and everything "Delete all face data" removed (§23). The
+database counts erasures, and how many of them the copy is known to be without, so an erasure made
+by the command line, or one the daemon was stopped in the middle of copying after, is still owed at
+the next hourly tick. Inside the daemon it does not wait for the tick: it copies once nothing more
+has been erased for 30 seconds, so that moving a whole album makes one copy and not hundreds.
+
 Notifications are one mechanism: exec `notify.command` with `<event> <message>`. The user
 already runs a Telegram notifier; a two-line hook script plugs into it. No built-in
 Telegram/SMTP/webhook clients — the hook is the extension point and it is enough.
@@ -1469,6 +1499,25 @@ lockout. Both are **global, not per-IP** — on a LAN, source addresses are triv
 spoofable and there is exactly one legitimate user, so per-IP accounting adds bypasses,
 not protection. A lockout fires the notify hook (`web_lockout`): someone is poking the
 box, and the user should know.
+
+### The two services that look at the pictures (added 2026-12-24)
+
+Search and faces (§23) add something this program did not have before: pictures leaving it for
+somewhere other than the disk and the browser. What follows from that:
+
+- **It happens only towards an address the owner typed.** Both are off with an empty address, and
+  neither client follows a redirect, so an answer from a service cannot send the next picture
+  somewhere else.
+- **The face service has no authentication of any kind.** Anyone who can reach it can use it, so it
+  belongs on a container network that only gpb is on, with no published port; the deploy guides set
+  it up that way. The same network is where the search service goes. Over plain HTTP the pictures
+  cross it in the clear, which is acceptable on a network inside one machine and not across a LAN.
+- **Names and faces are now on the disk.** `state.db`, and its copy, hold the names the owner gave,
+  a vector for every face and a small picture of each person's face. They sit behind the same 0700
+  directory as the profile, and the pages and the API that show them behind the same password.
+- **Nothing about them is logged:** no picture, phrase, name or key, and no address with its
+  credentials. An error from a service is kept as its status and not as what it said, since a
+  server may echo back what it was sent.
 
 ### Bind address, firewalld
 
@@ -1617,6 +1666,8 @@ gpb/
   internal/engine/         assembling a run: warm the profile, harvest the session, wire it up
   internal/links/          the album symlink view of the pool (§8)
   internal/thumbs/         thumbnail cache, fetch orchestration, eviction
+  internal/pictures/       a backed-up item as an upright picture, from its file or from Google
+  internal/recognition/    photo search and faces: two HTTP clients, the sweep, the grouping (§23)
   internal/geo/            where a file says it was taken: Exif GPS, HEIC items, movie strings
   internal/places/         a name to a box on the map, by way of a Nominatim server
   internal/web/            handlers, session/CSRF/rate-limit middleware, TLS, templates/,
@@ -1970,7 +2021,9 @@ Moving a backed-up pool file (`gpb vault move` or the viewer's Vault control) se
 first, verifies the sealed SHA-256 against the recorded hash before touching any plaintext,
 removes all matching same-SHA-256 pool copies and cached thumbnails (plus matching album cover
 caches), forgets the rows with SQLite `secure_delete=1`, truncates WAL frames via
-`PRAGMA wal_checkpoint(TRUNCATE)`, and rebuilds album symlinks.
+`PRAGMA wal_checkpoint(TRUNCATE)`, and rebuilds album symlinks. Forgetting a row also erases what
+search and faces stored about it (§23): its vector, its faces, a cover cut from one of them, and
+any person left with no face at all, name included. A new copy of the database follows (§14).
 
 To prevent the next nightly sync from silently re-downloading a moved photo as plaintext,
 domain-separated HMAC-SHA256 tokens (`mk:<key>` and `sha256:<hex>`) are stored under private
@@ -2006,7 +2059,14 @@ committing to `pool/`.
   snapshot. (3) `exclusion.key` lives in `/data/vault/` so unattended sync can read it while
   locked; an attacker who compromises `/data/profile` can test Google `media_key`s against it.
   (4) `gpb` never deletes from Google Photos, so moving a photo from the library removes only
-  local plaintext — the upstream copy remains in Google Photos until deleted there.
+  local plaintext — the upstream copy remains in Google Photos until deleted there, along with
+  whatever Google has worked out about it.
+  (5) Copies gpb cannot reach stay where they are. A browser that has shown the photo may keep its
+  thumbnail and the picture itself for up to 30 days, and a person's cover for up to an hour.
+  Whatever backs up the host may hold an older pool, an older `state.db` with its names and faces,
+  or both. What the search and face services keep or log of what they were shown is theirs to say.
+  And erasing a file or a row does not promise that the disk underneath has forgotten it, least of
+  all with snapshots or an SSD.
 - **Mobile-first web UI.** Across all pages (not just `/vault`), navigation switches to a tab bar
   along the bottom on narrow viewports, album/bundle/run tables stack
   cleanly without horizontal overflow at 360px/430px/768px (verified in headless Chrome by
@@ -2040,3 +2100,119 @@ update only over a copy signed with the same key, so losing it would leave every
 uninstalling it to get the next version. `scripts/release.sh` compares the certificate of what it
 built with the one written down in it before it publishes anything. A clone without the key still
 builds; its release APK is simply unsigned.
+
+## 23. Search by description, and faces (added 2026-12-24)
+
+Two ways to find a photograph that nothing in its listing helps with: by the words for what is in
+it, and by who is in it. Both are off until `[search]` or `[faces]` names an address, and with both
+off the pages are the ones there were before.
+
+**Neither runs inside gpb.** A model wants a runtime and usually an accelerator, and which one
+depends on the machine; gpb is one static program of standard library and a few modules, with no
+model in the repository. The face models are also licensed for non-commercial use only, which is
+not something an Apache-2.0 project can ship. So gpb speaks two HTTP APIs and ships neither end:
+
+- **Search** is any server with the OpenAI embeddings API that takes pictures:
+  `POST <url>/v1/embeddings`, a data address for a picture and a plain string for a phrase, which
+  for an `embeddinggemma` model is prefixed `task: search result | query: `.
+- **Faces** are Immich's machine-learning container: `POST <url>/predict`.
+
+### What the services are shown
+
+`internal/pictures` turns an item into an upright picture. A JPEG, PNG or GIF is decoded from the
+file in the pool with the standard library. What it cannot read, a HEIC, a video, a WebP, a DNG or
+a broken file, is Google's rendition, which for a video is one still (§11). On the library this was
+measured on, of 98,616 items 88,590 are JPEG and 1,303 PNG, so about nine in ten need nothing from
+Google; 2,469 are HEIC, 6,135 are videos and a handful GIF, WebP or DNG. A picture above 40
+megapixels is decoded on its own, and one above 200 is not decoded here either: it too is Google's
+rendition.
+
+Search is sent a picture of 512 px and asks for 70 image tokens; faces are looked for at 1440 px.
+
+### Search
+
+Measured 2026-12-24, on the home server and on the public pictures of Crossmodal-3600:
+
+- **Small pictures are enough.** At 512 px and 70 tokens the right picture was among the first five
+  of 800 for 93.6% of Hungarian phrases, against 93.2% at 1024 px and 280 tokens.
+- **A byte a number is enough.** With vectors of 768 signed bytes, as with the `float32` they were
+  made from, the right one of 3,600 was among the first five for 80.8%. The vectors of 98,616 items
+  are then 76 MB, which is held in memory and compared with every phrase one by one: no vector
+  database, and nothing to keep in step with one.
+- **Pace, on a CPU:** 25 to 60 ms for a phrase; about 3.6 pictures a second, four to a request and
+  four requests at once, and 2.5 sent singly.
+
+The 200 nearest are shown, best first, and not regrouped by month. There is no cut-off score, since
+none was measured that separates a right answer from a wrong one, so a phrase that nothing matches
+still brings back the nearest there is. A place, a kind and a person narrow what is ranked, not
+what has already been ranked, so the 200 are the best of those allowed. The vectors of the last
+hundred phrases are remembered in memory, so turning a filter does not ask the service again.
+
+Each vector is stored with the model, the picture size and the token count it was made under.
+Vectors made under different ones rank against each other wrongly while looking right, so they are
+never mixed: changing the model means looking at the whole library again.
+
+### Faces and people
+
+Measured the same day, `buffalo_l` at 1440 px does 8.5 to 11 pictures a second with four at once,
+and found 1,941 faces in 1,000 photos.
+
+**Grouping is where it goes wrong quietly, so it was measured first.** Chaining neighbours, the
+obvious way, merged people at a cosine distance of 0.5: 109 faces shared a photo with another face
+of the same group, which two faces of one person cannot do (at 0.4 it was one). Adding faces one at
+a time to the nearest person already known was stable at 0.4 to 0.5, in whatever order they came.
+That is what gpb does:
+
+- The five nearest faces within 0.45 that have a say vote on where a new face goes, and no
+  person is given two faces in one picture.
+- Where none of them is anybody's yet, a person is made only once the same face is in three
+  different pictures, so a passer-by in one frame does not become a tile. Copies of one picture
+  count once.
+- People whose faces are on the whole within 0.40 of each other are offered as "Are these the same
+  person?", and never two who are in one photograph together. "No" is remembered.
+- "Not this person" is remembered against the face, which keeps everybody it has been taken out
+  of and not only the last. It cannot be voted back into any of them, and neither can a face that
+  is nearer to it than to any face still counted as theirs.
+
+The names, and the rest of what the owner has decided (who is hidden, who was merged or kept
+apart, who is not in which photo), are what cannot be made again. That is why faces stored from one
+model are not scanned over when the model changes: their vectors cannot be compared with the new
+one's, and starting again would throw all of that away. The page says so and waits for the owner.
+
+### The sweep
+
+The daemon looks through the backup from the moment it starts, every quarter of an hour and after
+each run, newest first, in batches of 16, asking both services at the same time. Before a round
+each is asked about a picture made in the program: an address, a key or a model that does not work
+then shows up on the settings page and marks no photograph. A service that does not answer is left
+alone for five minutes while the other carries on, and so is one that passes that test and then
+fails 20 pictures in a row for no clear reason. Only an HTTP 400 or 422 says something about the
+picture itself: that one is marked unreadable and tried again after a week, and after any other
+failure it goes on waiting. Google is asked as in §11.
+
+A first pass takes many hours, so a finished backup, "Start again" and "Delete all face data" make
+one that is under way start over from the newest photo: what is new does not wait for the end of
+what is old.
+
+### What is stored, and what erases it
+
+Migration 0021 adds the vectors, a row for each picture a service has been asked about, the
+people, their faces, whom each face has been taken out of, the pairs kept apart, and one row of
+state. All of it but the names and the owner's other decisions is derived from the files.
+Forgetting an item, which a move to the vault and `gpb duplicates` do, erases everything about it,
+and a person left with no face goes with it. "Delete all face data" erases every face, person and
+name, and unless told otherwise also stops the looking, a choice the database holds across
+restarts. Either way the WAL is truncated and a fresh copy of the database replaces the one that
+still held it (§14). §15 has what this adds to the threat model and §21 the list of copies that are
+out of reach.
+
+### On the pages
+
+`/photos` takes `find` and `person` beside `place` and `kind`, and every link keeps the others. A
+person's page is the same grid under a header that renames, hides, merges, and takes photos away;
+while photos are being ticked it pages and has no timeline, which would take the rows nobody is
+looking at out of the page and their ticks with them. An unknown person is a 404 and never the
+whole library. The navigation leads to `/people` only while faces are on or some are stored; opened
+by its address without either, the page says how to turn them on. `/api/v1/` has the same operations for the app (§22). A search is in the address of the
+page, so it can be reloaded and shared between one's own devices, and for the same reason it is in
+the browser's history and in the log of any proxy put in front of gpb.

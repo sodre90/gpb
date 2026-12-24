@@ -1,3 +1,13 @@
+{{define "service-standing"}}
+{{if .On}}
+  {{if .Problem}}<p class="state bad">{{.Problem}}</p>
+  {{else if .Answering}}<p class="state ok">The service answers.</p>
+  {{else}}<p class="small muted">The service has not been asked anything since gpb started.</p>{{end}}
+  <p class="small muted">{{count .Scanned}} of {{count .Library}} backed-up files looked at{{if .Unreadable}},
+    {{count .Unreadable}} of which could not be opened{{end}}.</p>
+{{end}}
+{{end}}
+
 {{define "content"}}
 {{with .Data}}
 <form method="post" action="/settings" class="settings-form">
@@ -139,7 +149,7 @@
       {{if .MQTTConnected}}Connected{{else}}Not connected{{end}}
       {{with .MQTTDetail}}<span class="small muted">— {{.}}</span>{{end}}
       {{with .MQTTSince}}<span class="small muted">since {{.}}</span>{{end}}
-      <button type="submit" formaction="/settings/broker" formnovalidate>Try again</button>
+      <button type="submit" form="redial-broker">Try again</button>
     </p>
   {{end}}
 </section>
@@ -163,6 +173,78 @@
   </p>
 </section>
 
+<section class="card" id="recognition">
+  <h2>Photo search and faces</h2>
+  <p class="muted">
+    Both are off until they are given an address. gpb then sends a reduced copy of each backed-up
+    picture — one still of a video — to the addresses given here and nowhere else, and sends what you
+    type into What on the Photos page to the search service.
+  </p>
+  {{if .Recognition.AwaitingRestart}}
+    <p class="banner warn">These settings changed after gpb started. They take effect when it next starts,
+      for which there is a button at the foot of this page.</p>
+  {{end}}
+
+  <h3>Search by description</h3>
+  <p>
+    <label for="search_url">Search service</label>
+    <input type="text" id="search_url" name="search_url" value="{{.SearchURL}}" size="30"
+           placeholder="http://gpb-search:8000">
+    <span class="small muted">a server that speaks the OpenAI embeddings API and takes pictures;
+       empty leaves search off</span>
+  </p>
+  <p>
+    <label for="search_model">Search model</label>
+    <input type="text" id="search_model" name="search_model" value="{{.SearchModel}}" size="24">
+    <span class="small muted">another model means looking at the whole library again</span>
+  </p>
+  <p>
+    <label for="search_api_key">Search key</label>
+    <input type="password" id="search_api_key" name="search_api_key" size="20" autocomplete="new-password">
+    {{if .SearchHasKey}}
+      <span class="small muted">one is set; leave this empty to keep it</span>
+      <label class="small"><input type="checkbox" name="search_api_key_clear" value="1"> forget it</label>
+    {{else}}
+      <span class="small muted">none set; only for a server that asks for one</span>
+    {{end}}
+  </p>
+  {{if not .Recognition.AwaitingRestart}}{{template "service-standing" .Recognition.Search}}{{end}}
+
+  <h3>Faces</h3>
+  <p class="small muted">
+    The face service asks for no password, so anyone who can reach it can use it: put it on a network
+    only gpb is on. Its usual models are licensed for non-commercial use only.
+  </p>
+  <p>
+    <label for="faces_url">Face service</label>
+    <input type="text" id="faces_url" name="faces_url" value="{{.FacesURL}}" size="30"
+           placeholder="http://gpb-faces:3003">
+    <span class="small muted">empty leaves faces off</span>
+  </p>
+  <p>
+    <label for="faces_model">Face model</label>
+    <input type="text" id="faces_model" name="faces_model" value="{{.FacesModel}}" size="24">
+    <span class="small muted">faces stored from one model cannot be compared with another's</span>
+  </p>
+  {{if .Recognition.Unreadable}}<p class="state bad">How search and faces are doing cannot be read just now.</p>{{end}}
+  {{if .Recognition.Faces.Stopped}}
+    <p class="state bad">Looking for faces is stopped, as asked when the face data was deleted.</p>
+    <p><button type="submit" form="start-faces">Start again</button></p>
+  {{else if not .Recognition.AwaitingRestart}}
+    {{template "service-standing" .Recognition.Faces.ServiceStatus}}
+  {{end}}
+  {{if .Recognition.OffersDeletion}}
+  <details class="people-delete">
+    <summary>Delete all face data</summary>
+    <p class="small muted">Every face, person and name gpb has stored is erased, and its weekly copy of
+      the database is made again without them. Your photos are not touched. This cannot be undone.</p>
+    <p><label><input type="checkbox" name="stop" value="1" checked form="delete-faces"> and stop looking for faces</label></p>
+    <p><label><input type="checkbox" name="confirm" value="1" required form="delete-faces"> Yes, delete it all</label></p>
+    <p><button type="submit" form="delete-faces">Delete all face data</button></p>
+  </details>
+  {{end}}
+</section>
+
 <section class="card">
   <h2>Notifications</h2>
   <p>
@@ -176,18 +258,24 @@
   <button type="submit" class="primary">Save</button>
   <p class="small muted">The backup time is read fresh before every check and the broker is
      dialled again as soon as you save, so both take effect here and now. The keepalive
-     interval, the limits, the thumbnail cache and the hook command are read when the daemon
-     starts, so those wait for a restart, which is a button at the foot of this page — as does
-     encryption, which is the one to remember: afterwards this page answers on a different scheme
+     interval, the limits, the thumbnail cache, the hook command and the settings for photo search
+     and faces are read when the daemon starts, so those wait for a restart, which is a button at
+     the foot of this page — as does encryption, which is the one to remember: afterwards this page answers on a different scheme
      from the one you are reading it over.</p>
 </div>
 </form>
 
+{{/* Outside the settings form, so that Enter in one of its fields can never press these. */}}
+<form id="redial-broker" method="post" action="/settings/broker"></form>
+<form id="delete-faces" method="post" action="/settings/faces/delete"></form>
+<form id="start-faces" method="post" action="/settings/faces/start"></form>
+
 <section class="card">
   <h2>Restart</h2>
   {{if .CanRestart}}
-    <p class="muted">gpb reads its schedule, its limits and its encryption setting once, when it
-       starts. This is how a saved change of any of those takes effect.</p>
+    <p class="muted">gpb reads its schedule, its limits, its search and face services and its
+       encryption setting once, when it starts. This is how a saved change of any of those takes
+       effect.</p>
     {{with .Activity}}
       <p class="state bad">A backup is running — {{.}}. Restarting stops it where it is; the next
          run carries on from there rather than starting the album again.</p>

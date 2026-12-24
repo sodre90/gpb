@@ -51,8 +51,8 @@ func assetURL(path string) string {
 	return path
 }
 
-var pages = parsePages("login", "overview", "albums", "album", "photos", "runs", "review", "vault", "settings",
-	"restarting", "reauth")
+var pages = parsePages("login", "overview", "albums", "album", "photos", "people", "runs", "review", "vault",
+	"settings", "restarting", "reauth")
 
 type pageData struct {
 	Title         string
@@ -63,6 +63,7 @@ type pageData struct {
 	NavSrc        string
 	ActiveTab     string
 	AlbumsHref    string
+	PeopleOffered bool
 	ReviewWaiting int
 	Session       *sessionBanner
 	Error         string
@@ -96,13 +97,15 @@ type sessionBanner struct {
 // what is wrong account-wide. Handlers fill in Data and the title.
 func (s *Server) page(r *http.Request, title string) pageData {
 	waiting := s.waitingForReview()
+	nav := s.nav(r.URL.Path, waiting, r)
 	return pageData{
 		Title:         title,
 		Authenticated: true,
-		Nav:           s.nav(r.URL.Path, waiting, r),
+		Nav:           nav,
 		NavSrc:        navSrc(r.URL.Path),
 		ActiveTab:     activeTabFor(r.URL.Path),
 		AlbumsHref:    albumsHref(r),
+		PeopleOffered: slices.ContainsFunc(nav, leadsToPeople),
 		ReviewWaiting: waiting,
 		Session:       s.sessionBanner(),
 		Notice:        r.URL.Query().Get("notice"),
@@ -143,6 +146,10 @@ func (s *Server) nav(path string, waiting int, r *http.Request) []navItem {
 		{Label: "Google", Href: "/reauth"},
 		{Label: "Settings", Href: "/settings"},
 	}
+	if s.peopleOffered() {
+		items = slices.Insert(items, slices.IndexFunc(items, leadsToPhotos)+1,
+			navItem{Label: "People", Href: "/people"})
+	}
 	for i, item := range items {
 		items[i].Page = item.Href
 		items[i].Current = item.Href == path ||
@@ -153,6 +160,10 @@ func (s *Server) nav(path string, waiting int, r *http.Request) []navItem {
 	}
 	return items
 }
+
+func leadsToPhotos(item navItem) bool { return item.Href == "/photos" }
+
+func leadsToPeople(item navItem) bool { return item.Href == "/people" }
 
 // waitingForReview is a count per page render, over the items the review page asks a decision
 // about; the copies it offers to remove or link are not counted, since nothing is waiting on

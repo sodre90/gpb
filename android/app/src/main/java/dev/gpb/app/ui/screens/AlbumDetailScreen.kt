@@ -20,9 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -81,6 +81,7 @@ fun AlbumDetailScreen(
     hasMore: Boolean,
     loading: Boolean,
     loadingMore: Boolean,
+    gridState: LazyGridState,
     imageLoader: ImageLoader,
     resolveUrl: (String) -> String,
     onBack: () -> Unit,
@@ -97,7 +98,6 @@ fun AlbumDetailScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
-    val gridState = rememberLazyGridState()
     var showMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }

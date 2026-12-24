@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- **Photos can be searched by what is in them.** The Photos page gets a **What** box beside
+  **Where**: type "a dog on a beach" and it shows the 200 photos and videos closest to that, best
+  first. It can be combined with a place, with Photos or Videos, and with a person. It needs a
+  server of its own that speaks the OpenAI embeddings API and takes pictures, and it has no
+  cut-off, so words that nothing matches still bring back the nearest there is.
+- **There is a People page.** With Immich's machine-learning server beside it, gpb groups the faces
+  in your backup. You can name people, hide them, merge two that are one, answer "Are these the same
+  person?", take photos away from somebody they are not in, and erase all of it at once. The models
+  that server usually runs are licensed for non-commercial use only.
+- **Both are off until you give gpb an address**, on the settings page or in `config.toml`, and the
+  deploy guides say how to run the two services where only gpb can reach them. Once they are on,
+  reduced copies of your pictures go to those addresses and nowhere else, and gpb works through the
+  backup in the background. For a HEIC or a video it asks Google for a picture, at most one a second
+  and never during a backup.
+- **Moving a photo to the vault erases what search and faces knew of it**, a person left with no
+  other photo included. So does `gpb duplicates --delete` for the copy it removes, and the daemon
+  then makes a new copy of its database without waiting for the week to be up.
+- **The API has the same** under `/api/v1/`: a search, the people and what can be done with them,
+  and a `person` to narrow `/api/v1/photos` by.
+- **The Android app searches by description and has People.** Its grids also keep their place when
+  you come back from a photo.
+- **The Android app lets go of a photo you move to the vault.** The viewer closes instead of going on
+  showing it, and the pictures the phone had cached are cleared, as they now are when you log out.
+- **Enter in a settings field saves.** With an MQTT broker set, it asked the broker to connect again
+  and dropped what had been typed.
+
 ## 0.6.1 — 2026-12-24
 
 - **The Photos page and the app can show only videos, or only photos.** The choice stays while you

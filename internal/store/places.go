@@ -26,6 +26,8 @@ type Where struct {
 	Within   *Area
 	Filename string
 	Kind     MediaKind
+	// Person narrows to the photos one person is in. Zero is anybody; an id nobody has is nothing.
+	Person int64
 }
 
 func (w Where) clause() (string, []any) {
@@ -39,6 +41,10 @@ func (w Where) clause() (string, []any) {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
 		parts = append(parts, `LOWER(filename) LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escaped+"%")
+	}
+	if w.Person != 0 {
+		parts = append(parts, `media_key IN (SELECT media_key FROM faces WHERE person_id = ?)`)
+		args = append(args, w.Person)
 	}
 	switch w.Kind {
 	case KindPhoto:

@@ -37,6 +37,10 @@ func (r *recordedNotifications) all() []string {
 	return append([]string(nil), r.events...)
 }
 
+// testPasswordHash is made once: argon2id takes seconds under the race detector, and hashing
+// afresh for every server took this package past go test's ten minutes.
+var testPasswordHash = sync.OnceValues(func() (string, error) { return config.HashPassword(testPassword) })
+
 func testServer(t *testing.T) (*Server, *recordedNotifications) {
 	t.Helper()
 
@@ -48,7 +52,11 @@ func testServer(t *testing.T) (*Server, *recordedNotifications) {
 	// that serve a backed-up file, or measure the room left where the photos go, need a real one.
 	cfg.PhotosDir = t.TempDir()
 
-	if err := cfg.SetPassword(testPassword); err != nil {
+	cfg.Web.PasswordHash, err = testPasswordHash()
+	if err != nil {
+		t.Fatalf("hashing the test password: %v", err)
+	}
+	if err := cfg.Save(); err != nil {
 		t.Fatalf("setting the test password: %v", err)
 	}
 

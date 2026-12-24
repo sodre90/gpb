@@ -13,6 +13,7 @@ import (
 	"gpb/internal/auth"
 	"gpb/internal/config"
 	"gpb/internal/homeassistant"
+	"gpb/internal/recognition"
 	"gpb/internal/store"
 	"gpb/internal/version"
 	"gpb/internal/web"
@@ -34,6 +35,11 @@ type Daemon struct {
 	runner *Runner
 	web    *web.Server
 	bridge *homeassistant.Bridge
+
+	recognition *recognition.Service
+	// erased wakes the database copy after search or face data has been removed.
+	erased       chan struct{}
+	eraseSettles time.Duration
 
 	ctxMu  sync.RWMutex
 	runCtx context.Context
@@ -67,6 +73,7 @@ func New(cfg config.Config) (*Daemon, error) {
 		lastReportedState: auth.StateUnknown,
 	}
 	daemon.runner.notify = daemon.Notify
+	daemon.buildRecognition()
 	daemon.bridge = homeassistant.New(daemon.mqttSettings, cfg.Web.ExternalURL, daemon, daemon)
 	daemon.web = web.NewServer(web.Deps{
 		Config:        cfg,
@@ -76,6 +83,7 @@ func New(cfg config.Config) (*Daemon, error) {
 		Runs:          daemon.runner,
 		Notify:        daemon.Notify,
 		HomeAssistant: daemon.bridge,
+		Recognition:   daemon.recognition,
 		OnWarmup:      func(err error) { daemon.reportWarmup("web ui", err) },
 	})
 	return daemon, nil
@@ -98,6 +106,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer d.store.Close()
 	defer d.runner.Stop()
 	defer d.web.LockAllVaults()
+	stopSweep := d.startSweep(ctx)
+	defer stopSweep()
 
 	go d.keepalive(ctx)
 	go d.backUpOnSchedule(ctx)

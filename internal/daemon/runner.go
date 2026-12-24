@@ -33,6 +33,8 @@ type Runner struct {
 	// notify is how a run that stopped for a reason nobody is watching for reaches the user. It
 	// is optional so a Runner can be built and driven without one.
 	notify func(event, message string)
+	// finished is told that whatever was running no longer is. It is optional too.
+	finished func()
 
 	mu       sync.Mutex
 	activity string
@@ -285,6 +287,9 @@ func (r *Runner) release() {
 	r.activity, r.cancel, r.current = "", nil, nil
 	r.mu.Unlock()
 
+	if r.finished != nil {
+		r.finished()
+	}
 	r.inFlight.Done()
 }
 

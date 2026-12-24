@@ -21,6 +21,8 @@ tour.
 - **Shows you the photographs while you choose**, including the ones it has deliberately not
   downloaded: thumbnails are fetched through the daemon and cached, because the browser has no
   Google session and must never be given one.
+- **Finds a photograph by what is in it, and by who is in it**, with two services you run beside
+  it. [Both are off](#search-by-description-and-people) until you give gpb their addresses.
 - **Says what it is doing** — a live progress block per album and per file while a run works,
   a history of past runs with counts, bytes and outcomes, and a review queue for items that
   appeared in a picked album after you curated it.
@@ -77,8 +79,45 @@ narrowed to the photos taken there. Where a photo was taken is read once out of 
 file itself, from the GPS tag a phone writes, so this works for everything on disk and needs
 nothing from Google; about six in ten of the JPEGs in the library this was built against carry
 one, and nearly every HEIC. The name is turned into an area by one query to OpenStreetMap, the
-only server gpb talks to besides Google, and the name is all it is sent. Set `lookup_url` under
-`[places]` to a Nominatim of your own, or to nothing to have no search at all.
+one server besides Google that gpb talks to without being given its address, and the name is all
+it is sent. Set `lookup_url` under `[places]` to a Nominatim of your own, or to nothing to have no
+search by place at all.
+
+## Search by description, and People
+
+Each of these needs a service of its own beside gpb. Both are off until gpb is given an address,
+under Settings → *Photo search and faces* or in `config.toml`, and each works without the other.
+The deploy guides say how to run them, under
+[Quadlet](deploy/quadlet.md#9-search-by-description-and-faces-optionally) and under
+[Compose](deploy/compose.md#7-search-by-description-and-faces-optionally).
+
+**Search by description.** With a search service the Photos page has a **What** box beside
+**Where**. Type what is in the picture, "a dog on a beach", in any language the model knows, and
+the grid shows the 200 items closest to it, best first rather than by date. It combines with a
+place, with Photos or Videos, and with a person. It is a ranking and not a filter: there is no
+cut-off, so words that nothing in the library matches still bring back the nearest there is. Any
+server will do that speaks the OpenAI embeddings API, takes a picture as input and answers with
+768 numbers; `embeddinggemma-2` is what gpb was measured with.
+
+**People.** With a face service gpb groups the faces it finds, and the People page shows one cover
+for each person. A person is made once the same face turns up in three different pictures. You can
+give them a name, hide the ones you do not care about, merge two that are one (gpb asks "Are these
+the same person?" where it is not sure), and take photos away from somebody they were wrongly given
+to. The grouping is a guess and it will get some wrong. **Delete all face data** in Settings erases
+every face, person and name at once.
+
+gpb works through the backup in the background, newest first, and the pages say how far it has got;
+the first pass over a large library takes many hours. Only what is on disk is looked at. For what it
+cannot decode itself, a HEIC or a video, it asks Google for a picture, at most one a second and
+never while a backup runs; a video is looked at as that one still.
+
+**What is sent where.** A reduced copy of each backed-up picture goes to the addresses you give and
+nowhere else, and what you type into What goes to the search service. Names and everything the
+services say stay in gpb's own database on your disk, and none of it goes to Google. Nothing in the
+vault is looked at, and moving a photo there erases what was stored about it, including a person who
+had no other photo. The face service asks for no password, so put it on a network only gpb is on,
+and its usual models are licensed for non-commercial use only. gpb ships neither service and no
+model.
 
 ## Watching it work
 
@@ -123,7 +162,8 @@ Home Assistant MQTT.
 Every [release](https://github.com/sodre90/gpb/releases/latest) from 0.6.0 on carries the app as
 `gpb-<version>.apk`. Download it on the phone, open it, and let Android install an app from your
 browser when it asks. It is not in the Play Store, so it does not update itself: install the next
-release's file over it. It needs Android 8 or later.
+release's file over it. It needs Android 8 or later. It searches by description and has People
+too, when the server has them.
 
 Sign in with the address you use for the web pages and the same password. If gpb made its own
 certificate, the app shows that certificate's fingerprint before it sends the password. Compare it
@@ -270,6 +310,20 @@ browser timeouts, the limits, the thumbnail cache and the notify hook are read w
 read but is hardly yours to set: `container`, which Podman sets itself and the compose file sets for
 Docker, and which is how the settings page knows a Restart would be followed by a start.
 
+The two services of [search and People](#search-by-description-and-people) are read when the daemon
+starts too:
+
+```toml
+[search]
+url     = ""                  # e.g. "http://gpb-search:8000"; empty = off
+model   = "embeddinggemma-2"
+api_key = ""                  # only for a server that asks for one
+
+[faces]
+url   = ""                    # e.g. "http://gpb-faces:3003"; empty = off
+model = "buffalo_l"
+```
+
 See [DESIGN.md §12](DESIGN.md) for the annotated file.
 
 ## Three things worth knowing before you run it
@@ -301,6 +355,8 @@ internal/syncer/         the backup run itself — listing, download, resume, re
 internal/engine/         assembling a run: warm the profile, harvest the session, wire the syncer
 internal/links/          <photos>/albums/, the symlink view of the pool
 internal/thumbs/         thumbnail fetch and disk cache
+internal/pictures/       a backed-up item as an upright picture, for search and faces
+internal/recognition/    photo search and faces: the two services, the sweep, the grouping
 internal/vault/          post-quantum encrypted vault (HPKE MLKEM1024-P384, Argon2id, AEAD)
 internal/web/            every page, its templates and its stylesheet
 internal/homeassistant/  the MQTT bridge and its discovery messages
@@ -335,7 +391,7 @@ rendered HTML answers. They are skipped by default, for the same reason as the p
 want a Chrome:
 
 ```bash
-GPB_BROWSER=1 go test ./internal/web/ -run 'Viewer|AlbumsPage|Timeline|Mobile'
+GPB_BROWSER=1 go test ./internal/web/ -run 'Viewer|AlbumsPage|Timeline|Mobile|People'
 ```
 
 ## Where it has got to

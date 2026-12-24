@@ -110,6 +110,62 @@ is read once at startup, so it needs a restart: the button at the foot of the se
 it and names the address to come back to. That button is why the compose file says
 `restart: unless-stopped` — the daemon stops itself cleanly and Docker is what brings it back.
 
+## 7. Search by description and faces, optionally
+
+Two services of their own, both optional and both useful alone. gpb is given their addresses and
+sends them reduced copies of your pictures; what that means is in the
+[top-level README](../README.md#search-by-description-and-people).
+
+Put them in a `docker-compose.override.yml` beside the compose file. Compose reads it on its own,
+and a `git pull` never walks over it:
+
+```yaml
+services:
+  gpb-faces:
+    image: ghcr.io/immich-app/immich-machine-learning:release
+    restart: unless-stopped
+    volumes:
+      - faces-cache:/cache
+
+  gpb-search:
+    image: <an embeddings server, as described below>
+    restart: unless-stopped
+
+volumes:
+  faces-cache:
+```
+
+Leave out whichever of the two you do not want. **Give neither a `ports:` line.** The private
+network Compose makes for the project is all that has to reach them. That matters most for the
+face service, which asks for no password: anyone who can reach it can use it.
+
+The **face** service is Immich's machine-learning server, in Immich's own image, which you fetch
+from them: nothing of it is part of gpb. Its usual models, `buffalo_l` among them, are licensed for
+non-commercial use only. It downloads the model the first time it is asked, into the volume above.
+
+The **search** service is any server that speaks the OpenAI embeddings API, takes a picture as
+input, and serves `embeddinggemma-2`. Which one is up to you and to what your machine can run. gpb
+asks it at `<address>/v1/embeddings`, sends the key you give it as a bearer token, and expects 768
+numbers for each input. A request for one picture looks like this, where
+`image_tokens` is a field beyond OpenAI's own:
+
+```json
+{"model": "embeddinggemma-2", "encoding_format": "float", "image_tokens": 70,
+ "input": [[{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,…"}}]]}
+```
+
+What you type is sent the same way with one plain string in `input` and no `image_tokens`. For an
+`embeddinggemma` model it starts with `task: search result | query: `.
+
+```bash
+docker compose up -d
+```
+
+Then in Settings → *Photo search and faces* give `http://gpb-faces:3003` as the face service and
+`http://gpb-search:<its port>` as the search service, save, and restart gpb with the button at the
+foot of the page. The card says whether each service answers, what is wrong when one does not, and
+how far through the library gpb has got.
+
 ## Day to day
 
 ```bash

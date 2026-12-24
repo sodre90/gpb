@@ -6,17 +6,24 @@ import dev.gpb.app.data.AlbumItemsResponse
 import dev.gpb.app.data.AlbumsResponse
 import dev.gpb.app.data.ApiAlbum
 import dev.gpb.app.data.ApiErrorResponse
+import dev.gpb.app.data.ApiPerson
 import dev.gpb.app.data.ApiVaultAlbum
 import dev.gpb.app.data.ApiVaultItem
 import dev.gpb.app.data.CreateAlbumRequest
 import dev.gpb.app.data.FromLibraryRequest
 import dev.gpb.app.data.FromLibraryResponse
+import dev.gpb.app.data.KeepApartRequest
 import dev.gpb.app.data.LoginRequest
 import dev.gpb.app.data.LoginResponse
+import dev.gpb.app.data.MergePeopleRequest
 import dev.gpb.app.data.OkResponse
 import dev.gpb.app.data.PatchAlbumRequest
+import dev.gpb.app.data.PatchPersonRequest
 import dev.gpb.app.data.PatchVaultItemRequest
+import dev.gpb.app.data.PeopleResponse
+import dev.gpb.app.data.PhotoSearchResponse
 import dev.gpb.app.data.PhotosResponse
+import dev.gpb.app.data.RemovePhotosRequest
 import dev.gpb.app.data.ReviewCopiesResponse
 import dev.gpb.app.data.ReviewLinkResponse
 import dev.gpb.app.data.ReviewResolveRequest
@@ -77,6 +84,7 @@ class GpbApiClient(
         ignoreUnknownKeys = true
         encodeDefaults = false
         explicitNulls = false
+        coerceInputValues = true // the server is written in Go, where an empty list can arrive as null
     }
 
     private val authInterceptor = Interceptor { chain ->
@@ -177,6 +185,14 @@ class GpbApiClient(
         }
     }
 
+    private suspend fun executeNoContent(request: Request) = withContext(Dispatchers.IO) {
+        okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw parseError(response.code, response.body?.string().orEmpty())
+            }
+        }
+    }
+
     private fun parseError(code: Int, bodyStr: String): GpbApiException {
         val msg = try {
             val parsed = json.decodeFromString<ApiErrorResponse>(bodyStr)
@@ -231,7 +247,8 @@ class GpbApiClient(
         offset: Int = 0,
         limit: Int = 60,
         query: String = "",
-        kind: String = "all"
+        kind: String = "all",
+        person: Long? = null
     ): PhotosResponse {
         val url = buildUrl(
             listOf("api", "v1", "photos"),
@@ -239,11 +256,72 @@ class GpbApiClient(
                 "offset" to offset.toString(),
                 "limit" to limit.toString(),
                 "q" to query.trim().ifEmpty { null },
-                "kind" to kind
+                "kind" to kind,
+                "person" to person?.toString()
             )
         )
         val req = Request.Builder().url(url).get().build()
         return executeJson(req)
+    }
+
+    /**
+     * The closest matches to a description, all in one answer: the index still grows while the server
+     * is looking at the library, so a second page could repeat the first.
+     */
+    suspend fun searchPhotos(find: String, kind: String = "all"): PhotoSearchResponse {
+        val url = buildUrl(
+            listOf("api", "v1", "photos", "search"),
+            mapOf(
+                "find" to find.trim(),
+                "kind" to kind,
+                "limit" to SEARCH_LIMIT.toString()
+            )
+        )
+        val req = Request.Builder().url(url).get().build()
+        return executeJson(req)
+    }
+
+    // --- People ---
+
+    suspend fun people(includeHidden: Boolean = false): PeopleResponse {
+        val url = buildUrl(
+            listOf("api", "v1", "people"),
+            if (includeHidden) mapOf("hidden" to "1") else emptyMap()
+        )
+        val req = Request.Builder().url(url).get().build()
+        return executeJson(req)
+    }
+
+    suspend fun patchPerson(personId: Long, name: String? = null, hidden: Boolean? = null): ApiPerson {
+        val req = Request.Builder()
+            .url(buildUrl(listOf("api", "v1", "people", personId.toString())))
+            .patch(jsonBody(PatchPersonRequest(name = name, hidden = hidden)))
+            .build()
+        return executeJson(req)
+    }
+
+    suspend fun mergePeople(survivorId: Long, otherId: Long): ApiPerson {
+        val req = Request.Builder()
+            .url(buildUrl(listOf("api", "v1", "people", survivorId.toString(), "merge")))
+            .post(jsonBody(MergePeopleRequest(otherId)))
+            .build()
+        return executeJson(req)
+    }
+
+    suspend fun keepPeopleApart(a: Long, b: Long) {
+        val req = Request.Builder()
+            .url(buildUrl(listOf("api", "v1", "people", "keep-apart")))
+            .post(jsonBody(KeepApartRequest(a, b)))
+            .build()
+        executeNoContent(req)
+    }
+
+    suspend fun removePhotosFromPerson(personId: Long, mediaKeys: List<String>) {
+        val req = Request.Builder()
+            .url(buildUrl(listOf("api", "v1", "people", personId.toString(), "remove-photos")))
+            .post(jsonBody(RemovePhotosRequest(mediaKeys)))
+            .build()
+        executeNoContent(req)
     }
 
     // --- Albums ---
@@ -593,6 +671,7 @@ class GpbApiClient(
     }
 
     companion object {
+        const val SEARCH_LIMIT = 200
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_JSON_BODY = "{}".toRequestBody(JSON_MEDIA_TYPE)
     }

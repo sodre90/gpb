@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -642,6 +643,27 @@ func TestTryingAgainDialsTheBrokerWithoutChangingAnything(t *testing.T) {
 	if reloaded.Schedule.SyncAt == "04:15" {
 		t.Error("asking the broker again saved the form it was pressed from")
 	}
+}
+
+// Enter in a field presses the first submit button its form owns.
+func TestEnterInASettingsFieldSaves(t *testing.T) {
+	_, handler := settingsPageWithBroker(t, homeassistant.Status{Detail: "connection refused"})
+	page := get(handler, "/settings", login(t, handler)).Body.String()
+
+	_, form, _ := strings.Cut(page, `class="settings-form"`)
+	form, _, _ = strings.Cut(form, "</form>")
+	if !strings.Contains(form, "Try again") {
+		t.Fatal("the page does not offer to ask the broker again")
+	}
+	for _, button := range regexp.MustCompile(`<button[^>]*type="submit"[^>]*>[^<]*`).FindAllString(form, -1) {
+		if !strings.Contains(button, `form="`) {
+			if !strings.HasSuffix(button, ">Save") {
+				t.Errorf("Enter presses %s", button)
+			}
+			return
+		}
+	}
+	t.Error("the settings form has no button of its own")
 }
 
 // A daemon that cannot listen is a daemon whose settings page cannot be reached to correct it,

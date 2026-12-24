@@ -6,6 +6,8 @@ import coil.annotation.ExperimentalCoilApi
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 /**
@@ -55,7 +57,7 @@ class MediaLoaders(
     }
 
     @OptIn(ExperimentalCoilApi::class)
-    fun clearLibraryDiskCache() {
+    suspend fun clearLibraryCaches() = withContext(Dispatchers.IO) {
         libraryLoader.memoryCache?.clear()
         libraryLoader.diskCache?.clear()
     }

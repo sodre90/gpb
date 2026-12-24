@@ -34,6 +34,8 @@ type Config struct {
 	Limits    Limits   `toml:"limits"`
 	Thumbs    Thumbs   `toml:"thumbs"`
 	Places    Places   `toml:"places"`
+	Search    Search   `toml:"search"`
+	Faces     Faces    `toml:"faces"`
 	Notify    Notify   `toml:"notify"`
 	MQTT      MQTT     `toml:"mqtt"`
 	Vault     Vault    `toml:"vault"`
@@ -356,6 +358,8 @@ func Defaults() Config {
 		Places: Places{
 			LookupURL: "https://nominatim.openstreetmap.org/search",
 		},
+		Search: Search{Model: "embeddinggemma-2"},
+		Faces:  Faces{Model: "buffalo_l"},
 		MQTT: MQTT{
 			// No default broker: a guess would either fail to connect or, worse, connect to
 			// somebody else's. The prefixes are the conventional ones, and homeassistant is
@@ -424,6 +428,12 @@ func (c Config) Validate() error {
 		return fmt.Errorf("limits.min_free_bytes cannot be negative; use 0 to keep no reserve at all")
 	}
 	if err := c.MQTT.validate(); err != nil {
+		return err
+	}
+	if err := c.Search.validate(); err != nil {
+		return err
+	}
+	if err := c.Faces.validate(); err != nil {
 		return err
 	}
 	if err := c.Web.TLS.Validate(); err != nil {

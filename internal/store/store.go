@@ -25,7 +25,8 @@ var migrations embed.FS
 const busyTimeout = 10 * time.Second
 
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	forgotten func(mediaKey string)
 }
 
 // Open prepares the database at path, applying any migrations it has not yet seen.

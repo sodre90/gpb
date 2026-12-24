@@ -962,6 +962,145 @@ table.albums td.albums-star {
   font-size: var(--t-small);
 }
 
+/* A label and its field stay side by side with the rest of the form until there is no room. */
+.place-field {
+  display: contents;
+}
+
+@media (max-width: 40rem) {
+  .place-field {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 100%;
+  }
+
+  .place-field > label {
+    margin-bottom: var(--s-1);
+  }
+
+  .place-field input {
+    flex: none;
+    max-width: none;
+  }
+}
+
+/* ---- people ---- */
+
+.people-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  gap: var(--s-4);
+  list-style: none;
+  margin: var(--s-4) 0;
+  padding: 0;
+}
+
+.people-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--s-1);
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+  text-decoration: none;
+  color: var(--ink);
+}
+
+button.people-card {
+  height: 100%;
+  padding: var(--s-2);
+}
+
+.people-cover {
+  display: block;
+  flex: none;
+  width: 6rem;
+  height: 6rem;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--tint);
+}
+
+.people-card .people-cover {
+  width: 100%;
+  max-width: 8rem;
+  height: auto;
+  aspect-ratio: 1;
+}
+
+.people-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.people-pair {
+  border-top: 1px solid var(--line);
+  padding-top: var(--s-4);
+  margin-top: var(--s-4);
+}
+
+.people-faces {
+  display: flex;
+  gap: var(--s-4);
+}
+
+.people-faces .people-card {
+  flex: 0 1 8rem;
+}
+
+.people-delete {
+  margin-top: var(--s-4);
+}
+
+.people-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-4);
+}
+
+.people-head .actions {
+  margin: 0;
+}
+
+.people-who {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.people-who h2 {
+  margin: 0 0 var(--s-1);
+  overflow-wrap: anywhere;
+}
+
+.people-who p {
+  margin: 0;
+}
+
+.people-rename {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  flex: 1 1 18rem;
+  margin: 0;
+}
+
+.people-rename input {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.people-rename p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 /* ---- photos or videos ---- */
 
 .kinds {

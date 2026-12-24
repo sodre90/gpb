@@ -76,6 +76,13 @@ data class VaultStatusSummary(
     val error: String? = null
 )
 
+/** What the server can recognise in pictures. A server before 0.7 says nothing, which means neither. */
+@Serializable
+data class RecognitionStatus(
+    val search: Boolean = false,
+    val faces: Boolean = false
+)
+
 @Serializable
 data class StatusResponse(
     val version: String = "",
@@ -83,7 +90,8 @@ data class StatusResponse(
     val backup: BackupStatus = BackupStatus(),
     @SerialName("review_waiting") val reviewWaiting: Int = 0,
     @SerialName("last_run") val lastRun: LastRunStatus? = null,
-    val vault: VaultStatusSummary = VaultStatusSummary()
+    val vault: VaultStatusSummary = VaultStatusSummary(),
+    val recognition: RecognitionStatus = RecognitionStatus()
 )
 
 @Serializable
@@ -105,6 +113,84 @@ data class PhotosResponse(
     val total: Int = 0,
     @SerialName("has_more") val hasMore: Boolean = false,
     @SerialName("next_offset") val nextOffset: Int = 0
+)
+
+@Serializable
+data class PhotoSearchResponse(
+    val items: List<ApiItem> = emptyList(),
+    val indexed: Int = 0,
+    val library: Int = 0
+)
+
+// --- People ---
+
+@Serializable
+data class ApiPerson(
+    val id: Long,
+    val name: String = "",
+    val photos: Int = 0,
+    val hidden: Boolean = false,
+    @SerialName("cover_url") val coverUrl: String? = null
+)
+
+@Serializable
+data class PeopleSuggestion(
+    val a: ApiPerson,
+    val b: ApiPerson
+) {
+    /** The one who stays when the two are merged: a name is kept over none, then the one seen more. */
+    val survivor: ApiPerson
+        get() = when {
+            a.name.isNotBlank() && b.name.isBlank() -> a
+            b.name.isNotBlank() && a.name.isBlank() -> b
+            b.photos > a.photos -> b
+            else -> a
+        }
+
+    val absorbed: ApiPerson get() = if (survivor.id == a.id) b else a
+
+    val losesAName: Boolean
+        get() = a.name.isNotBlank() && b.name.isNotBlank() && a.name != b.name
+
+    val key: String get() = "${minOf(a.id, b.id)}-${maxOf(a.id, b.id)}"
+
+    fun involves(personId: Long): Boolean = a.id == personId || b.id == personId
+
+    fun replacing(person: ApiPerson): PeopleSuggestion = PeopleSuggestion(
+        a = if (a.id == person.id) person else a,
+        b = if (b.id == person.id) person else b
+    )
+}
+
+@Serializable
+data class PeopleResponse(
+    val people: List<ApiPerson> = emptyList(),
+    val suggestions: List<PeopleSuggestion> = emptyList(),
+    val scanned: Int = 0,
+    val library: Int = 0
+)
+
+/** Only what is not null is changed, so an empty name takes the name away and `false` shows again. */
+@Serializable
+data class PatchPersonRequest(
+    val name: String? = null,
+    val hidden: Boolean? = null
+)
+
+@Serializable
+data class MergePeopleRequest(
+    val other: Long
+)
+
+@Serializable
+data class KeepApartRequest(
+    val a: Long,
+    val b: Long
+)
+
+@Serializable
+data class RemovePhotosRequest(
+    @SerialName("media_keys") val mediaKeys: List<String>
 )
 
 @Serializable

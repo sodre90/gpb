@@ -11,6 +11,7 @@ import (
 
 	"gpb/internal/auth"
 	"gpb/internal/config"
+	"gpb/internal/engine"
 	"gpb/internal/homeassistant"
 	"gpb/internal/store"
 	"gpb/internal/syncer"
@@ -79,6 +80,7 @@ type Deps struct {
 	Notify        Notifier
 	HomeAssistant MQTTBridge
 	OnWarmup      func(err error)
+	Recognition   Recognition
 }
 
 type Server struct {
@@ -96,9 +98,11 @@ type Server struct {
 	novncDir      string
 	live          *hub
 	thumbs        *thumbs.Cache
-	// images is an interface rather than the concrete *thumbSource so a test can exercise the
+	// images is an interface rather than the concrete *engine.ImageSource so a test can exercise the
 	// whole serving path — store row, cache, headers — without a Google session.
 	images thumbs.Fetcher
+	// recognition is search by description and faces.
+	recognition Recognition
 	// places turns a name into a box on the map; nil when no lookup is configured, and then
 	// the Photos page offers no search.
 	places PlaceFinder
@@ -140,8 +144,9 @@ func NewServer(deps Deps) *Server {
 		novncDir:      noVNCDir(),
 		live:          newHub(),
 		thumbs:        thumbs.NewCache(deps.Config.ThumbCacheDir(), deps.Config.Thumbs.CacheMaxBytes),
-		images:        newThumbSource(deps.Auth, deps.Config.Thumbs.RequestsPerSecond),
+		images:        engine.NewImageSource(deps.Auth, deps.Config.Thumbs.RequestsPerSecond, engine.GridBurst),
 		places:        placeFinderFor(deps.Config.Places.LookupURL),
+		recognition:   recognitionOrBothOff(deps),
 		wait:          time.Sleep,
 		stop:          stopTheProcess,
 		freeBytes:     syncer.FreeBytes,
@@ -176,6 +181,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /albums", s.requireSession(http.HandlerFunc(s.handleAlbums)))
 	mux.Handle("GET /photos", s.requireSession(http.HandlerFunc(s.handlePhotos)))
 	mux.Handle("GET /photos/cells", s.requireSessionForFragment(http.HandlerFunc(s.handlePhotoCells)))
+
+	mux.Handle("GET /people", s.requireSession(http.HandlerFunc(s.handlePeople)))
+	mux.Handle("GET /people/{id}/cover", s.requireSession(http.HandlerFunc(s.handlePersonCover)))
+	mux.Handle("POST /people/{id}/name", s.requireSession(http.HandlerFunc(s.handlePersonName)))
+	mux.Handle("POST /people/{id}/hidden", s.requireSession(http.HandlerFunc(s.handlePersonHidden)))
+	mux.Handle("POST /people/{id}/remove-photos", s.requireSession(http.HandlerFunc(s.handlePersonRemovePhotos)))
+	mux.Handle("POST /people/merge", s.requireSession(http.HandlerFunc(s.handlePeopleMerge)))
+	mux.Handle("POST /people/keep-apart", s.requireSession(http.HandlerFunc(s.handlePeopleKeepApart)))
 	mux.Handle("POST /album/{id}/mode", s.requireSession(http.HandlerFunc(s.handleAlbumMode)))
 	mux.Handle("POST /album/{id}/favourite", s.requireSession(http.HandlerFunc(s.handleAlbumFavourite)))
 	mux.Handle("POST /albums/refresh", s.requireSession(http.HandlerFunc(s.handleAlbumRefresh)))
@@ -227,6 +240,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /settings", s.requireSession(http.HandlerFunc(s.handleSettingsSave)))
 	mux.Handle("POST /settings/broker", s.requireSession(http.HandlerFunc(s.handleBrokerRedial)))
 	mux.Handle("POST /settings/restart", s.requireSession(http.HandlerFunc(s.handleRestart)))
+	mux.Handle("POST /settings/faces/delete", s.requireSession(http.HandlerFunc(s.handleFacesDelete)))
+	mux.Handle("POST /settings/faces/start", s.requireSession(http.HandlerFunc(s.handleFacesStart)))
 
 	mux.Handle("GET /album/{id}", s.requireSession(http.HandlerFunc(s.handleAlbum)))
 	mux.Handle("GET /album/{id}/cells", s.requireSessionForFragment(http.HandlerFunc(s.handleAlbumCells)))
@@ -248,6 +263,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/status", s.requireAPIAuth(http.HandlerFunc(s.handleAPIStatus)))
 	mux.Handle("POST /api/v1/sync", s.requireAPIAuth(http.HandlerFunc(s.handleAPISync)))
 	mux.Handle("GET /api/v1/photos", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotos)))
+	mux.Handle("GET /api/v1/photos/search", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotoSearch)))
+	mux.Handle("GET /api/v1/people", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPeople)))
+	mux.Handle("PATCH /api/v1/people/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPersonPatch)))
+	mux.Handle("POST /api/v1/people/{id}/merge", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPersonMerge)))
+	mux.Handle("POST /api/v1/people/keep-apart", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPeopleKeepApart)))
+	mux.Handle("POST /api/v1/people/{id}/remove-photos", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPersonRemovePhotos)))
 	mux.Handle("GET /api/v1/albums", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumsList)))
 	mux.Handle("POST /api/v1/albums", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumCreate)))
 	mux.Handle("PATCH /api/v1/albums/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIAlbumPatch)))

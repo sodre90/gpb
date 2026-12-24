@@ -163,6 +163,100 @@ If the certificate ever goes missing from under a running install, the daemon re
 rather than quietly falling back to plain http — read `journalctl --user -u gpb` for the path it
 could not load.
 
+## 9. Search by description and faces, optionally
+
+Two services of their own, both optional and both useful alone. gpb is given their addresses and
+sends them reduced copies of your pictures; what that means is in the
+[top-level README](../README.md#search-by-description-and-people).
+
+**Neither is published.** They go on a network of their own that gpb also joins, with no
+`PublishPort` line. That matters most for the face service, which asks for no password: anyone who
+can reach it can use it.
+
+```bash
+mkdir -p ~/.config/containers/systemd
+cat > ~/.config/containers/systemd/gpb.network <<'EOF'
+[Network]
+EOF
+```
+
+One line in the `[Container]` section of `gpb.container` puts gpb on it:
+
+```ini
+Network=gpb.network
+```
+
+**Faces** are found by Immich's machine-learning server, in Immich's own image, which you fetch
+from them: nothing of it is part of gpb. Its usual models, `buffalo_l` among them, are licensed for
+non-commercial use only. It downloads the model the first time it is asked, into the volume below.
+`~/.config/containers/systemd/gpb-faces.container`:
+
+```ini
+[Unit]
+Description=Face service for gpb
+
+[Container]
+Image=ghcr.io/immich-app/immich-machine-learning:release
+ContainerName=gpb-faces
+Network=gpb.network
+Volume=gpb-faces-cache:/cache
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+```
+
+**Search** wants a server that speaks the OpenAI embeddings API, takes a picture as input, and
+serves `embeddinggemma-2`. Which one is up to you and to what your machine can run. gpb asks it at
+`<address>/v1/embeddings`, sends the key you give it as a bearer token, and expects 768 numbers for
+each input. A request for one picture looks like this, where
+`image_tokens` is a field beyond OpenAI's own:
+
+```json
+{"model": "embeddinggemma-2", "encoding_format": "float", "image_tokens": 70,
+ "input": [[{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,…"}}]]}
+```
+
+What you type is sent the same way with one plain string in `input` and no `image_tokens`. For an
+`embeddinggemma` model it starts with `task: search result | query: `.
+
+`~/.config/containers/systemd/gpb-search.container`, with your server's image and the directory it
+keeps its model in:
+
+```ini
+[Unit]
+Description=Search service for gpb
+
+[Container]
+Image=<an embeddings server>
+ContainerName=gpb-search
+Network=gpb.network
+Volume=gpb-search-cache:<where the server keeps its model>
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+```
+
+How to tell it which model to load, and how to hand it an accelerator, depends on the server.
+
+Start whichever of the two you made, and gpb again so that it joins the network:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user start gpb-faces gpb-search
+systemctl --user restart gpb
+```
+
+Then in Settings → *Photo search and faces* give `http://gpb-faces:3003` as the face service and
+`http://gpb-search:<its port>` as the search service, save, and restart gpb with the button at the
+foot of the page. The card says whether each service answers, what is wrong when one does not, and
+how far through the library gpb has got.
+
 ## Day to day
 
 ```bash

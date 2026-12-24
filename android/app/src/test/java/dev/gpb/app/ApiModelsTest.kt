@@ -5,6 +5,10 @@ import dev.gpb.app.data.AlbumsResponse
 import dev.gpb.app.data.FromLibraryRequest
 import dev.gpb.app.data.FromLibraryResponse
 import dev.gpb.app.data.LoginResponse
+import dev.gpb.app.data.PeopleResponse
+import dev.gpb.app.data.PeopleSuggestion
+import dev.gpb.app.data.ApiPerson
+import dev.gpb.app.data.PhotoSearchResponse
 import dev.gpb.app.data.PhotosResponse
 import dev.gpb.app.data.ReviewCopiesResponse
 import dev.gpb.app.data.ReviewLinkResponse
@@ -111,6 +115,58 @@ class ApiModelsTest {
         assertEquals("picked", albumItems.album.syncMode)
         assertTrue(albumItems.album.favourite)
         assertTrue(albumItems.hasMore)
+    }
+
+    @Test
+    fun aServerThatSaysNothingAboutRecognitionOffersNeither() {
+        val old = json.decodeFromString<StatusResponse>("""{"version":"0.6.1"}""")
+        assertFalse(old.recognition.search)
+        assertFalse(old.recognition.faces)
+
+        val new = json.decodeFromString<StatusResponse>(
+            """{"version":"0.7.0","recognition":{"search":true,"faces":false}}"""
+        )
+        assertTrue(new.recognition.search)
+        assertFalse(new.recognition.faces)
+    }
+
+    @Test
+    fun parsesSearchAndPeopleModels() {
+        val found = json.decodeFromString<PhotoSearchResponse>(
+            """{"items":[{"media_key":"k1"}],"total":1,"has_more":false,"next_offset":1,"indexed":40,"library":50}"""
+        )
+        assertEquals("k1", found.items.single().mediaKey)
+        assertEquals(40, found.indexed)
+        assertEquals(50, found.library)
+
+        val people = json.decodeFromString<PeopleResponse>(
+            """
+            {
+              "people": [{"id":12,"name":"","photos":34,"hidden":false,"cover_url":"/people/12/cover?v=981"}],
+              "suggestions": [{"a":{"id":12,"photos":34},"b":{"id":15,"name":"Anna","photos":2,"hidden":false}}],
+              "scanned": 60,
+              "library": 98616
+            }
+            """.trimIndent()
+        )
+        assertEquals("/people/12/cover?v=981", people.people.single().coverUrl)
+        assertEquals(34, people.people.single().photos)
+        assertEquals("Anna", people.suggestions.single().b.name)
+        assertEquals(98616, people.library)
+    }
+
+    @Test
+    fun mergingKeepsANameOverNoneAndOtherwiseThePersonSeenMore() {
+        val often = ApiPerson(id = 1, photos = 30)
+        val named = ApiPerson(id = 2, name = "Anna", photos = 3)
+        val seldom = ApiPerson(id = 3, name = "Bela", photos = 1)
+
+        assertEquals(named, PeopleSuggestion(often, named).survivor)
+        assertEquals(often, PeopleSuggestion(often, named).absorbed)
+        assertEquals(named, PeopleSuggestion(seldom, named).survivor)
+        assertTrue(PeopleSuggestion(seldom, named).losesAName)
+        assertFalse(PeopleSuggestion(often, named).losesAName)
+        assertEquals(PeopleSuggestion(often, named).key, PeopleSuggestion(named, often).key)
     }
 
     @Test

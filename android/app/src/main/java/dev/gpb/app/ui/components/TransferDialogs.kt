@@ -182,6 +182,8 @@ fun TextPromptDialog(
     initialValue: String = "",
     confirmText: String = "Save",
     supportingText: String? = null,
+    allowBlank: Boolean = false,
+    maxLength: Int = Int.MAX_VALUE,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -200,7 +202,7 @@ fun TextPromptDialog(
                 }
                 OutlinedTextField(
                     value = value,
-                    onValueChange = { value = it },
+                    onValueChange = { value = it.take(maxLength) },
                     label = { Text(label) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -210,7 +212,7 @@ fun TextPromptDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(value.trim()) },
-                enabled = value.isNotBlank()
+                enabled = allowBlank || value.isNotBlank()
             ) {
                 Text(confirmText)
             }

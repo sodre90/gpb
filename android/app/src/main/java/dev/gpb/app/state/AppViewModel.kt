@@ -148,6 +148,9 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
+    val descriptionSearch = DescriptionSearch(app.apiClient, viewModelScope, ::toast, ::handleException)
+    val people = PeopleBrowser(app.apiClient, viewModelScope, ::toast, ::handleException)
+
     private var vaultCountdownJob: Job? = null
     private var downloadJob: Job? = null
     private var uploadJob: Job? = null
@@ -320,9 +323,14 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     }
 
     private fun forceLocalLogout(message: String?) {
+        listOf(photosSearchJob, photosLoadJob, albumsSearchJob, albumItemsLoadJob, vaultSearchJob)
+            .forEach { it?.cancel() }
         clearVaultInMemory()
+        descriptionSearch.reset()
+        people.reset()
         app.secureStore.clearSession()
         app.mediaLoaders.clearVaultMemoryCache()
+        viewModelScope.launch { app.mediaLoaders.clearLibraryCaches() }
         _state.update {
             UiState(
                 isAuthenticated = false,
@@ -1372,6 +1380,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
         viewModelScope.launch {
             var okCount = 0
             var lastNotice: String? = null
+            val movedKeys = mutableSetOf<String>()
             for (key in mediaKeys) {
                 try {
                     val resp = app.apiClient.vaultFromLibrary(
@@ -1384,6 +1393,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     if (resp.ok) {
                         okCount++
                         lastNotice = resp.notice
+                        if (mode == "move") movedKeys += resp.removedKeys.orEmpty() + key
                     } else {
                         toast(resp.error ?: "Vault transfer failed.")
                     }
@@ -1399,7 +1409,10 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     toast("${if (mode == "move") "Moved" else "Copied"} $okCount items to Vault.")
                 }
                 if (mode == "move") {
+                    app.mediaLoaders.clearLibraryCaches()
                     refreshPhotos(reset = true)
+                    descriptionSearch.forget(movedKeys)
+                    people.libraryChanged()
                     _state.value.activeAlbum?.let { loadAlbumItems(it.id, reset = true) }
                 }
                 if (_state.value.vaultStatus?.unlocked == true) {
@@ -1538,7 +1551,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
 
     fun clearLibraryCache() {
         viewModelScope.launch {
-            app.mediaLoaders.clearLibraryDiskCache()
+            app.mediaLoaders.clearLibraryCaches()
             toast("Cleared library thumbnail cache.")
         }
     }

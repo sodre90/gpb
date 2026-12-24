@@ -264,6 +264,10 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 		"review_waiting": s.waitingForReview(),
 		"last_run":       lastRun,
 		"vault":          vaultInfo,
+		"recognition": map[string]bool{
+			"search": s.recognition.SearchEnabled(),
+			"faces":  s.peopleOffered(),
+		},
 	})
 }
 
@@ -297,6 +301,14 @@ func (s *Server) handleAPIPhotos(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	where.Kind = mediaKind(r)
+	person, err := s.personAsked(r)
+	if err != nil {
+		writeAPIFailure(w, err)
+		return
+	}
+	if person != nil {
+		where.Person = person.ID
+	}
 
 	total, err := s.store.EveryItemCount(where)
 	if err != nil {

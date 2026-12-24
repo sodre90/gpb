@@ -63,8 +63,13 @@ type cellsFragment struct {
 // handlePhotoCells serves a window of the whole-library grid.
 func (s *Server) handlePhotoCells(w http.ResponseWriter, r *http.Request) {
 	offset, limit := cellsWindow(r)
-	where := s.rememberedWhere(placeQuery(r))
-	where.Kind = mediaKind(r)
+	if _, err := s.personAsked(r); err != nil {
+		failPersonPage(w, err)
+		return
+	}
+	query := photosQueryFrom(r)
+	where := s.rememberedWhere(query.Place)
+	where.Kind, where.Person = query.Kind, query.Person
 	items, err := s.store.EveryItemPage(where, offset, limit)
 	if err != nil {
 		log.Printf("web: reading a window of the photo grid: %v", err)

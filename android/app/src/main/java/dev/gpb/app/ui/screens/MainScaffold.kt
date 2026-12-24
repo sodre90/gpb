@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Home
@@ -23,14 +24,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.gpb.app.GpbApp
 import dev.gpb.app.data.ApiItem
+import dev.gpb.app.data.RecognitionStatus
 import dev.gpb.app.state.AppViewModel
 import dev.gpb.app.state.MainTab
 import dev.gpb.app.state.UiState
@@ -49,6 +53,16 @@ fun MainScaffold(
 
     val localAlbums = state.localAlbums
     val vaultUnlocked = state.vaultStatus?.unlocked == true
+    val recognition = state.status?.recognition ?: RecognitionStatus()
+    val description by viewModel.descriptionSearch.state.collectAsStateWithLifecycle()
+    val people by viewModel.people.state.collectAsStateWithLifecycle()
+
+    // Kept here so that coming back from a person or a photo finds the grid where it was left.
+    val photosGridState = key(state.photosKind, state.photosShown) { rememberLazyGridState() }
+    val matchesGridState = key(description.phrase, description.kind) { rememberLazyGridState() }
+    val albumGridState = key(state.activeAlbum?.id) { rememberLazyGridState() }
+    val peopleGridState = key(people.showHidden) { rememberLazyGridState() }
+    val personGridState = key(people.page?.person?.id, people.page?.kind) { rememberLazyGridState() }
 
     LaunchedEffect(vaultUnlocked) {
         if (!vaultUnlocked) {
@@ -110,7 +124,9 @@ fun MainScaffold(
                 }
             },
             onSendToVault = { key, mode, notes, tags, albumId ->
-                viewModel.sendLibraryItemsToVault(listOf(key), mode, notes, tags, albumId)
+                viewModel.sendLibraryItemsToVault(listOf(key), mode, notes, tags, albumId) {
+                    if (mode == "move") viewerItems = null
+                }
             }
         )
         return
@@ -154,6 +170,33 @@ fun MainScaffold(
         return
     }
 
+    if (people.open && state.activeTab == MainTab.Photos) {
+        val page = people.page
+        if (page == null) {
+            PeopleScreen(
+                state = people,
+                people = viewModel.people,
+                gridState = peopleGridState,
+                imageLoader = app.mediaLoaders.libraryLoader,
+                resolveUrl = { app.apiClient.resolveUrl(it) }
+            )
+        } else {
+            PersonScreen(
+                state = people,
+                page = page,
+                people = viewModel.people,
+                gridState = personGridState,
+                imageLoader = app.mediaLoaders.libraryLoader,
+                resolveUrl = { app.apiClient.resolveUrl(it) },
+                onOpenItem = { idx ->
+                    viewerItems = page.photos
+                    viewerIndex = idx
+                }
+            )
+        }
+        return
+    }
+
     if (state.activeAlbum != null && state.activeTab == MainTab.Albums) {
         AlbumDetailScreen(
             album = state.activeAlbum,
@@ -162,6 +205,7 @@ fun MainScaffold(
             hasMore = state.albumItemsHasMore,
             loading = state.albumItemsLoading,
             loadingMore = state.albumItemsLoadingMore,
+            gridState = albumGridState,
             imageLoader = app.mediaLoaders.libraryLoader,
             resolveUrl = { app.apiClient.resolveUrl(it) },
             onBack = { viewModel.closeAlbum() },
@@ -214,7 +258,7 @@ fun MainScaffold(
                     total = state.photosTotal,
                     query = state.photosQuery,
                     kind = state.photosKind,
-                    shown = state.photosShown,
+                    gridState = photosGridState,
                     loading = state.photosLoading,
                     loadingMore = state.photosLoadingMore,
                     refreshing = state.photosRefreshing,
@@ -224,12 +268,18 @@ fun MainScaffold(
                     vaultUnlocked = vaultUnlocked,
                     imageLoader = app.mediaLoaders.libraryLoader,
                     resolveUrl = { app.apiClient.resolveUrl(it) },
+                    searchOffered = recognition.search,
+                    description = description,
+                    descriptionSearch = viewModel.descriptionSearch,
+                    matchesGridState = matchesGridState,
+                    peopleOffered = recognition.faces,
+                    onOpenPeople = { viewModel.people.open() },
                     onQueryChange = { viewModel.setPhotosQuery(it) },
                     onKindChange = { viewModel.setPhotosKind(it) },
                     onRefresh = { viewModel.refreshPhotos(reset = true, pullToRefresh = true) },
                     onLoadMore = { viewModel.refreshPhotos(reset = false) },
-                    onOpenItem = { idx ->
-                        viewerItems = state.photos
+                    onOpenItem = { shown, idx ->
+                        viewerItems = shown
                         viewerIndex = idx
                     },
                     onDownloadSelection = { selected ->

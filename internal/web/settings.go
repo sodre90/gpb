@@ -60,6 +60,13 @@ type settingsView struct {
 	VaultInitialized     bool
 	VaultAutoLock        string
 	VaultAllowHTTPUnlock bool
+
+	SearchURL    string
+	SearchModel  string
+	SearchHasKey bool
+	FacesURL     string
+	FacesModel   string
+	Recognition  recognitionStanding
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +87,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, code int
 	}
 	view := settingsViewOf(cfg)
 	view.MQTTConnected, view.MQTTDetail, view.MQTTSince = s.brokerStanding()
+	view.Recognition = s.recognitionStanding(cfg)
 	view.Activity = s.runs.Activity()
 	data.Data = view
 	render(w, code, "settings", data)
@@ -127,6 +135,12 @@ func settingsViewOf(cfg config.Config) settingsView {
 		VaultDir:             cfg.VaultDir(),
 		VaultAutoLock:        humanDuration(cfg.Vault.AutoLock.Duration),
 		VaultAllowHTTPUnlock: cfg.Vault.AllowHTTPUnlock,
+
+		SearchURL:    shownAddress(cfg.Search.URL),
+		SearchModel:  cfg.Search.Model,
+		SearchHasKey: cfg.Search.APIKey != "",
+		FacesURL:     shownAddress(cfg.Faces.URL),
+		FacesModel:   cfg.Faces.Model,
 	}
 	v, _, _ := engine.VaultFor(cfg)
 	view.VaultInitialized = v.Initialized()
@@ -279,13 +293,14 @@ func applySettings(cfg config.Config, r *http.Request) (config.Config, error) {
 	}
 	cfg.MQTT.Broker = strings.TrimSpace(r.FormValue("mqtt_broker"))
 	cfg.MQTT.Username = strings.TrimSpace(r.FormValue("mqtt_username"))
-	cfg.MQTT.Password = editedPassword(cfg.MQTT.Password, r)
+	cfg.MQTT.Password = editedSecret(cfg.MQTT.Password, r, "mqtt_password")
 	if prefix := strings.TrimSpace(r.FormValue("mqtt_topic_prefix")); prefix != "" {
 		cfg.MQTT.TopicPrefix = prefix
 	}
 	// After the password field rather than before it: a whole URL pasted into the address is the
 	// more recent statement of what the credentials are.
 	cfg.MQTT = cfg.MQTT.WithoutBrokerUserinfo()
+	cfg.Search, cfg.Faces = editedServices(cfg.Search, cfg.Faces, r)
 
 	if rawAutoLock := strings.TrimSpace(r.FormValue("vault_auto_lock")); rawAutoLock != "" {
 		autoLock, err := time.ParseDuration(rawAutoLock)
@@ -347,14 +362,14 @@ func applyTLS(cfg config.Config, r *http.Request) (config.Config, error) {
 	return cfg, nil
 }
 
-// editedPassword keeps the broker password that is already stored when the field comes back
-// empty, because that field is always empty: it is never rendered with a value. Clearing one
-// therefore has to be said outright, which is what the checkbox beside it is for.
-func editedPassword(stored string, r *http.Request) string {
-	if r.FormValue("mqtt_password_clear") != "" {
+// editedSecret keeps the password or key that is already stored when its field comes back empty,
+// because that field is always empty: it is never rendered with a value. Clearing one therefore
+// has to be said outright, which is what the checkbox beside it is for.
+func editedSecret(stored string, r *http.Request, field string) string {
+	if r.FormValue(field+"_clear") != "" {
 		return ""
 	}
-	if typed := r.FormValue("mqtt_password"); typed != "" {
+	if typed := r.FormValue(field); typed != "" {
 		return typed
 	}
 	return stored

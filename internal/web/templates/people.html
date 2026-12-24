@@ -1,0 +1,123 @@
+{{define "people-cover"}}
+{{if .CoverURL}}<img class="people-cover" src="{{.CoverURL}}" alt="" loading="lazy" width="160" height="160">
+{{else}}<span class="people-cover" aria-hidden="true"></span>{{end}}
+{{end}}
+
+{{define "people-face"}}
+{{template "people-cover" .}}
+<span class="people-name">{{.Label}}</span>
+<span class="muted small">{{quantity .Photos "photo"}}</span>
+{{end}}
+
+{{define "people-state"}}
+{{if not .Faces.On}}
+  {{if .HasPeople}}
+  <p class="banner warn" role="status">Looking for faces is switched off, so no new photos are looked at.
+    These are the people found before.</p>
+  {{end}}
+{{else if .Faces.Stopped}}
+  <p class="banner warn" role="status">Looking for faces is stopped, as you asked when all face data was deleted.
+    <a href="/settings#recognition">Start again in Settings</a></p>
+{{else if .Faces.OtherModel}}
+  <p class="banner warn" role="status">{{.Faces.Problem}} <a href="/settings#recognition">Open Settings</a></p>
+{{else}}
+  {{with .Faces.Problem}}<p class="banner danger" role="status">{{.}}</p>{{end}}
+  {{if lt .Faces.Scanned .Faces.Library}}
+  <p class="muted">
+    {{if .Faces.Scanned}}Faces have been looked for in {{count .Faces.Scanned}} of {{count .Faces.Library}} backed-up files so far.
+    {{else}}No backed-up file has been looked at for faces yet; there are {{count .Faces.Library}} to go.{{end}}
+  </p>
+  {{end}}
+  {{if .Faces.Unreadable}}<p class="muted">{{count .Faces.Unreadable}} of the files looked at could not be opened.</p>{{end}}
+{{end}}
+{{end}}
+
+{{define "content"}}
+{{with .Data}}
+
+{{if .Merging}}
+<p class="wrap"><strong>Who is {{.Merging.Person.Label}}?</strong> Choose the person they are, and the two become one.</p>
+<p><a href="/photos?person={{.Merging.Person.ID}}">Back without merging</a></p>
+{{if .Merging.Targets}}
+<form method="post" action="/people/merge">
+  <input type="hidden" name="other" value="{{.Merging.Person.ID}}">
+  <ul class="people-grid">
+    {{range .Merging.Targets}}
+    <li>
+      <button type="submit" class="people-card" name="into" value="{{.ID}}">
+        {{template "people-face" .}}
+        {{if .Hidden}}<span class="muted small">hidden</span>{{end}}
+        {{if .DropsName}}<span class="small wrap">Drops the name “{{$.Data.Merging.Person.Name}}”</span>{{end}}
+      </button>
+    </li>
+    {{end}}
+  </ul>
+</form>
+{{else}}
+<section class="empty"><p>There is nobody else to merge them with.</p></section>
+{{end}}
+
+{{else}}
+
+{{template "people-state" .}}
+
+{{if .Suggestions}}
+<section class="card people-suggestions" aria-labelledby="same">
+  <h2 id="same">Are these the same person?</h2>
+  {{range .Suggestions}}
+  <div class="people-pair">
+    <div class="people-faces">
+      <a class="people-card" href="/photos?person={{.Keeps.ID}}">{{template "people-face" .Keeps}}</a>
+      <a class="people-card" href="/photos?person={{.Goes.ID}}">{{template "people-face" .Goes}}</a>
+    </div>
+    {{if .LosesName}}<p class="small wrap">Saying yes keeps the name “{{.Keeps.Name}}” and drops “{{.Goes.Name}}”.</p>{{end}}
+    <div class="actions">
+      <form method="post" action="/people/merge">
+        <input type="hidden" name="into" value="{{.Keeps.ID}}">
+        <input type="hidden" name="other" value="{{.Goes.ID}}">
+        <input type="hidden" name="from" value="suggestions">
+        <button type="submit" aria-label="Yes, {{.Keeps.Label}} and {{.Goes.Label}} are the same person">Yes</button>
+      </form>
+      <form method="post" action="/people/keep-apart">
+        <input type="hidden" name="a" value="{{.Keeps.ID}}">
+        <input type="hidden" name="b" value="{{.Goes.ID}}">
+        <button type="submit" aria-label="No, {{.Keeps.Label}} and {{.Goes.Label}} are two people">No</button>
+      </form>
+    </div>
+  </div>
+  {{end}}
+</section>
+{{end}}
+
+{{if .ShowingHidden}}
+<p class="muted">These people are hidden: they are left off the People page and out of the suggestions.</p>
+<p><a href="/people">Back to everyone else</a></p>
+{{end}}
+
+{{if .Cards}}
+<ul class="people-grid">
+  {{range .Cards}}
+  <li><a class="people-card" href="/photos?person={{.ID}}">{{template "people-face" .}}</a></li>
+  {{end}}
+</ul>
+{{else}}
+<section class="empty">
+  {{if .ShowingHidden}}<p>Nobody is hidden.</p>
+  {{else if .HiddenCount}}<p>Everybody found so far is hidden.</p>
+  {{else if .HasPeople}}<p>Nobody to show.</p>
+  {{else if not .Faces.On}}
+    <p>Looking for faces is switched off. Give gpb the address of a face service in Settings, and it will
+      group your photos by who is in them.</p>
+    <p><a href="/settings#recognition">Open Settings</a></p>
+  {{else if or .Faces.Stopped .Faces.OtherModel}}<p>Nobody is stored.</p>
+  {{else if not .Faces.Scanned}}<p>No photo has been looked at for faces yet. People turn up here as gpb works through the backup.</p>
+  {{else}}<p>Nobody has been grouped yet. A person is made once the same face is seen in at least three photos.</p>
+  {{end}}
+</section>
+{{end}}
+
+{{if and .HiddenCount (not .ShowingHidden)}}<p><a href="/people?hidden=1">Show the hidden ({{.HiddenCount}})</a></p>{{end}}
+
+{{end}}
+{{end}}
+{{end}}

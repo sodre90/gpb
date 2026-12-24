@@ -20,14 +20,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -54,8 +59,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,7 +71,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -73,8 +81,11 @@ import coil.request.ImageRequest
 import dev.gpb.app.data.ApiAlbum
 import dev.gpb.app.data.ApiItem
 import dev.gpb.app.data.ApiVaultAlbum
-import dev.gpb.app.state.PhotosListing
+import dev.gpb.app.state.DescriptionSearch
+import dev.gpb.app.state.DescriptionSearchState
 import dev.gpb.app.ui.components.LoadMoreNearTheEnd
+import dev.gpb.app.ui.components.MessageBlock
+import dev.gpb.app.ui.components.ScreenMessage
 
 private val photoKinds = listOf("all" to "All", "photo" to "Photos", "video" to "Videos")
 
@@ -85,7 +96,7 @@ fun PhotosScreen(
     total: Int,
     query: String,
     kind: String,
-    shown: PhotosListing,
+    gridState: LazyGridState,
     loading: Boolean,
     loadingMore: Boolean,
     refreshing: Boolean,
@@ -95,18 +106,26 @@ fun PhotosScreen(
     vaultUnlocked: Boolean,
     imageLoader: ImageLoader,
     resolveUrl: (String) -> String,
+    searchOffered: Boolean,
+    description: DescriptionSearchState,
+    descriptionSearch: DescriptionSearch,
+    matchesGridState: LazyGridState,
+    peopleOffered: Boolean,
+    onOpenPeople: () -> Unit,
     onQueryChange: (String) -> Unit,
     onKindChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
-    onOpenItem: (index: Int) -> Unit,
+    onOpenItem: (shown: List<ApiItem>, index: Int) -> Unit,
     onDownloadSelection: (List<ApiItem>) -> Unit,
     onAddSelectionToLocalAlbum: (albumId: String, mediaKeys: List<String>) -> Unit,
     onCreateLocalAlbumAndAdd: (title: String, mediaKeys: List<String>) -> Unit,
     onSendSelectionToVault: (mediaKeys: List<String>, mode: String, notes: String, tags: String, albumId: String) -> Unit
 ) {
-    val gridState = key(kind, shown) { rememberLazyGridState() }
-    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val describing = searchOffered && description.selected
+    val shownItems = if (describing) description.matches else items
+    var pickedKeys by rememberPickedAmong(shownItems, describing, description.phrase, description.kind, query, kind)
+    val selectedKeys = pickedKeys.stillAmong(shownItems)
     val selectionMode = selectedKeys.isNotEmpty()
     var showLocalAlbumDialog by remember { mutableStateOf(false) }
     var showVaultDialog by remember { mutableStateOf(false) }
@@ -114,7 +133,7 @@ fun PhotosScreen(
     LoadMoreNearTheEnd(
         gridState,
         loadedCount = items.size,
-        hasMore = hasMore,
+        hasMore = !describing && hasMore,
         firstPageLoading = loading || refreshing,
         onLoadMore = onLoadMore
     )
@@ -124,16 +143,16 @@ fun PhotosScreen(
             if (selectionMode) {
                 TopAppBar(
                     navigationIcon = {
-                        IconButton(onClick = { selectedKeys = emptySet() }) {
+                        IconButton(onClick = { pickedKeys = emptySet() }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Clear selection")
                         }
                     },
                     title = { Text("${selectedKeys.size} selected") },
                     actions = {
                         IconButton(onClick = {
-                            val selected = items.filter { it.mediaKey in selectedKeys }
+                            val selected = shownItems.filter { it.mediaKey in selectedKeys }
                             onDownloadSelection(selected)
-                            selectedKeys = emptySet()
+                            pickedKeys = emptySet()
                         }) {
                             Icon(Icons.Rounded.Download, contentDescription = "Download selection")
                         }
@@ -154,64 +173,75 @@ fun PhotosScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text("Photos", fontWeight = FontWeight.SemiBold)
-                                if (total > 0) {
+                                val count = if (describing) description.matches.size else total
+                                if (count > 0) {
                                     Text(
-                                        text = "$total",
+                                        text = "$count",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                        }
-                    )
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        placeholder = { Text("Search place or filename") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { onQueryChange("") }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        },
+                        actions = {
+                            if (peopleOffered) {
+                                TextButton(onClick = onOpenPeople) {
+                                    Icon(Icons.Rounded.People, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("People")
                                 }
                             }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        photoKinds.forEach { (key, label) ->
-                            FilterChip(
-                                selected = kind == key,
-                                onClick = { onKindChange(key) },
-                                label = { Text(label) }
-                            )
                         }
+                    )
+                    if (searchOffered) {
+                        SearchModeChips(describing = describing, onSelect = descriptionSearch::select)
                     }
+                    if (describing) {
+                        DescriptionField(description, descriptionSearch)
+                    } else {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            placeholder = { Text("Search place or filename") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { onQueryChange("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                        )
+                    }
+                    KindChips(
+                        kind = if (describing) description.kind else kind,
+                        onKindChange = if (describing) descriptionSearch::setKind else onKindChange,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             }
         }
     ) { padding ->
         PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = onRefresh,
+            isRefreshing = if (describing) description.refreshing else refreshing,
+            onRefresh = if (describing) descriptionSearch::refresh else onRefresh,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (loading && items.isEmpty()) {
+            val spinning = if (describing) description.loading else loading && items.isEmpty()
+            if (spinning) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
-            } else if (items.isEmpty()) {
+            } else if (describing && shownItems.isEmpty()) {
+                NoMatches(description, onTryAgain = descriptionSearch::askAgain)
+            } else if (shownItems.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
@@ -234,47 +264,25 @@ fun PhotosScreen(
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
-                    state = gridState,
+                    state = if (describing) matchesGridState else gridState,
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
-                    itemsIndexed(items, key = { _, item -> item.mediaKey }) { index, item ->
-                        val isSelected = item.mediaKey in selectedKeys
-                        PhotoGridCell(
-                            item = item,
-                            imageUrl = resolveUrl(item.thumbUrl),
-                            imageLoader = imageLoader,
-                            selected = isSelected,
-                            selectionMode = selectionMode,
-                            onClick = {
-                                if (selectionMode) {
-                                    selectedKeys = if (isSelected) {
-                                        selectedKeys - item.mediaKey
-                                    } else {
-                                        selectedKeys + item.mediaKey
-                                    }
-                                } else {
-                                    onOpenItem(index)
-                                }
-                            },
-                            onLongClick = {
-                                selectedKeys = selectedKeys + item.mediaKey
-                            }
-                        )
+                    if (describing) {
+                        item(span = { GridItemSpan(maxLineSpan) }) { MatchesSummary(description) }
                     }
-                    if (loadingMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                            }
-                        }
+                    selectablePhotoCells(
+                        items = shownItems,
+                        selectedKeys = selectedKeys,
+                        imageLoader = imageLoader,
+                        resolveUrl = resolveUrl,
+                        onSelectionChange = { pickedKeys = it },
+                        onOpen = { index -> onOpenItem(shownItems, index) }
+                    )
+                    if (!describing && loadingMore) {
+                        loadingMoreRow()
                     }
                 }
             }
@@ -287,12 +295,12 @@ fun PhotosScreen(
             onPickAlbum = { albumId ->
                 onAddSelectionToLocalAlbum(albumId, selectedKeys.toList())
                 showLocalAlbumDialog = false
-                selectedKeys = emptySet()
+                pickedKeys = emptySet()
             },
             onCreateAndAdd = { title ->
                 onCreateLocalAlbumAndAdd(title, selectedKeys.toList())
                 showLocalAlbumDialog = false
-                selectedKeys = emptySet()
+                pickedKeys = emptySet()
             },
             onDismiss = { showLocalAlbumDialog = false }
         )
@@ -306,12 +314,195 @@ fun PhotosScreen(
             onConfirm = { mode, notes, tags, albumId ->
                 onSendSelectionToVault(selectedKeys.toList(), mode, notes, tags, albumId)
                 showVaultDialog = false
-                selectedKeys = emptySet()
+                pickedKeys = emptySet()
             },
             onDismiss = { showVaultDialog = false }
         )
     }
 }
+
+/** What is picked in a grid. A photo that leaves the grid is not picked again when it comes back. */
+@Composable
+internal fun rememberPickedAmong(shown: List<ApiItem>, vararg listing: Any?): MutableState<Set<String>> {
+    val picked = remember(*listing) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(picked, shown) { picked.value = picked.value.stillAmong(shown) }
+    return picked
+}
+
+/** A new answer can leave picked photos behind, and nothing is to be done to what is out of sight. */
+internal fun Set<String>.stillAmong(items: List<ApiItem>): Set<String> =
+    intersect(items.map { it.mediaKey }.toSet())
+
+@Composable
+fun KindChips(kind: String, onKindChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        photoKinds.forEach { (key, label) ->
+            FilterChip(
+                selected = kind == key,
+                onClick = { onKindChange(key) },
+                label = { Text(label) }
+            )
+        }
+    }
+}
+
+/** Photo cells that open on a tap, and are picked on a long press and on taps after that. */
+fun LazyGridScope.selectablePhotoCells(
+    items: List<ApiItem>,
+    selectedKeys: Set<String>,
+    imageLoader: ImageLoader,
+    resolveUrl: (String) -> String,
+    onSelectionChange: (Set<String>) -> Unit,
+    onOpen: (index: Int) -> Unit
+) {
+    itemsIndexed(items, key = { _, item -> item.mediaKey }) { index, item ->
+        val isSelected = item.mediaKey in selectedKeys
+        val selectionMode = selectedKeys.isNotEmpty()
+        PhotoGridCell(
+            item = item,
+            imageUrl = resolveUrl(item.thumbUrl),
+            imageLoader = imageLoader,
+            selected = isSelected,
+            selectionMode = selectionMode,
+            onClick = {
+                when {
+                    !selectionMode -> onOpen(index)
+                    isSelected -> onSelectionChange(selectedKeys - item.mediaKey)
+                    else -> onSelectionChange(selectedKeys + item.mediaKey)
+                }
+            },
+            onLongClick = { onSelectionChange(selectedKeys + item.mediaKey) }
+        )
+    }
+}
+
+fun LazyGridScope.loadingMoreRow() {
+    item(span = { GridItemSpan(maxLineSpan) }) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+private fun SearchModeChips(describing: Boolean, onSelect: (describe: Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = !describing,
+            onClick = { onSelect(false) },
+            label = { Text("Place or name") }
+        )
+        FilterChip(
+            selected = describing,
+            onClick = { onSelect(true) },
+            label = { Text("Describe a photo") }
+        )
+    }
+}
+
+@Composable
+private fun DescriptionField(description: DescriptionSearchState, search: DescriptionSearch) {
+    val focus = LocalFocusManager.current
+    val submit = {
+        focus.clearFocus()
+        search.submit()
+    }
+    OutlinedTextField(
+        value = description.draft,
+        onValueChange = search::type,
+        placeholder = { Text("What is in it?") },
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+        trailingIcon = {
+            Row {
+                if (description.draft.isNotEmpty()) {
+                    IconButton(onClick = search::clear) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                    }
+                }
+                IconButton(onClick = submit, enabled = description.draft.isNotBlank()) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Search")
+                }
+            }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { submit() }),
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+    )
+}
+
+@Composable
+private fun NoMatches(description: DescriptionSearchState, onTryAgain: () -> Unit) {
+    val problem = description.problem
+    when {
+        description.phrase.isEmpty() -> MessageBlock(
+            icon = Icons.Rounded.Search,
+            title = "Describe a photo",
+            body = "Say what is in it, then press search. For example: a dog on a beach.",
+            modifier = Modifier.fillMaxSize()
+        )
+        problem != null -> ScreenMessage(
+            icon = Icons.Rounded.CloudOff,
+            title = problem,
+            actionLabel = "Try again",
+            onAction = onTryAgain
+        )
+        description.indexed == 0 -> ScreenMessage(
+            icon = Icons.Rounded.Search,
+            title = "Nothing has been looked at yet",
+            body = "The server has looked at 0 of ${description.library} items, so there is nothing to search. " +
+                "Try again later."
+        )
+        else -> ScreenMessage(
+            icon = Icons.Rounded.Search,
+            title = "Nothing matches",
+            body = partlyLookedAt(description)
+        )
+    }
+}
+
+@Composable
+private fun MatchesSummary(description: DescriptionSearchState) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        val count = description.matches.size
+        Text(
+            text = if (count == 1) "The closest match" else "The $count closest matches, best first",
+            style = MaterialTheme.typography.titleSmall
+        )
+        partlyLookedAt(description)?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+private fun partlyLookedAt(description: DescriptionSearchState): String? =
+    if (description.indexed < description.library) {
+        "The server has looked at ${description.indexed} of ${description.library} items, " +
+            "so some matches may be missing."
+    } else {
+        null
+    }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

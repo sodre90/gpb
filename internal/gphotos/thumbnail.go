@@ -20,6 +20,10 @@ const thumbnailSizeSuffix = "=w256-h256"
 // kilobytes; anything approaching this limit means the URL is not serving what we think.
 const maxThumbnailSize = 4 << 20
 
+// maxRenditionSize bounds a picture opened for search and faces, which is asked for at several
+// times the grid's edge. A longer answer is cut off here and then fails to decode.
+const maxRenditionSize = 16 << 20
+
 // ErrNoThumbnail means the item carries no thumbnail URL to fetch. The grid renders a
 // placeholder rather than treating it as a failure.
 var ErrNoThumbnail = errors.New("the item has no thumbnail URL")
@@ -35,6 +39,16 @@ var thumbnailHosts = map[string]bool{
 // Thumbnail streams one grid-sized image into w. The base URL comes from a listing and is an
 // opaque content id — no signature, no expiry — so it is safe for the store to keep.
 func (c *Client) Thumbnail(ctx context.Context, baseURL string, w io.Writer) (int64, error) {
+	return c.fetchImage(ctx, baseURL, thumbnailSizeSuffix, maxThumbnailSize, w)
+}
+
+// Rendition streams the image fitted inside a square of edge pixels. Google sends it upright and
+// converted, which makes this the way to look at a HEIC or at a video's poster frame.
+func (c *Client) Rendition(ctx context.Context, baseURL string, edge int, w io.Writer) (int64, error) {
+	return c.fetchImage(ctx, baseURL, fmt.Sprintf("=w%d-h%d", edge, edge), maxRenditionSize, w)
+}
+
+func (c *Client) fetchImage(ctx context.Context, baseURL, sizeSuffix string, limit int64, w io.Writer) (int64, error) {
 	if baseURL == "" {
 		return 0, ErrNoThumbnail
 	}
@@ -45,7 +59,7 @@ func (c *Client) Thumbnail(ctx context.Context, baseURL string, w io.Writer) (in
 		return 0, err
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+thumbnailSizeSuffix, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+sizeSuffix, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -61,7 +75,7 @@ func (c *Client) Thumbnail(ctx context.Context, baseURL string, w io.Writer) (in
 		return 0, thumbnailStatusError(response)
 	}
 
-	written, err := io.Copy(w, io.LimitReader(response.Body, maxThumbnailSize))
+	written, err := io.Copy(w, io.LimitReader(response.Body, limit))
 	if err != nil {
 		return written, fmt.Errorf("streaming a thumbnail: %w", err)
 	}

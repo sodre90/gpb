@@ -57,7 +57,8 @@ func Read(r io.ReadSeeker) (coordinates Coordinates, found bool, err error) {
 }
 
 // tiffReadLimit bounds what is read of a bare TIFF or DNG: the IFDs sit at the front and the
-// image data behind them, and a raw file is tens of megabytes.
+// image data behind them, and a raw file is tens of megabytes. It bounds an Exif chunk too, whose
+// length is whatever the file says, up to 4 GiB.
 const tiffReadLimit = 4 << 20
 
 func readUpTo(r io.Reader, limit int64) ([]byte, error) {
@@ -132,7 +133,7 @@ func exifOfWebP(r io.ReadSeeker) ([]byte, error) {
 		}
 		length := int64(binary.LittleEndian.Uint32(header[4:]))
 		if bytes.Equal(header[:4], []byte("EXIF")) {
-			payload, err := readUpTo(r, length)
+			payload, err := readUpTo(r, min(length, tiffReadLimit))
 			if err != nil {
 				return nil, err
 			}
@@ -158,9 +159,9 @@ func exifOfPNG(r io.ReadSeeker) ([]byte, error) {
 		length := int64(binary.BigEndian.Uint32(header[:4]))
 		kind := header[4:8]
 		if bytes.Equal(kind, []byte("eXIf")) {
-			return readUpTo(r, length)
+			return readUpTo(r, min(length, tiffReadLimit))
 		}
-		if bytes.Equal(kind, []byte("IEND")) || bytes.Equal(kind, []byte("IDAT")) {
+		if bytes.Equal(kind, []byte("IEND")) {
 			return nil, nil
 		}
 		if _, err := r.Seek(length+4, io.SeekCurrent); err != nil { // the body and its CRC
@@ -184,9 +185,10 @@ type tiffReader struct {
 	order binary.ByteOrder
 }
 
-func fromTIFF(data []byte) (Coordinates, bool, error) {
+// openTIFF reads the header and returns where IFD0 begins.
+func openTIFF(data []byte) (tiffReader, uint32, bool) {
 	if len(data) < 8 {
-		return Coordinates{}, false, nil
+		return tiffReader{}, 0, false
 	}
 	tiff := tiffReader{data: data}
 	switch string(data[:2]) {
@@ -195,13 +197,21 @@ func fromTIFF(data []byte) (Coordinates, bool, error) {
 	case "MM":
 		tiff.order = binary.BigEndian
 	default:
-		return Coordinates{}, false, nil
+		return tiffReader{}, 0, false
 	}
 	if tiff.order.Uint16(data[2:4]) != 42 {
+		return tiffReader{}, 0, false
+	}
+	return tiff, tiff.order.Uint32(data[4:8]), true
+}
+
+func fromTIFF(data []byte) (Coordinates, bool, error) {
+	tiff, ifd0, ok := openTIFF(data)
+	if !ok {
 		return Coordinates{}, false, nil
 	}
 
-	gpsIFD, ok := tiff.pointerIn(tiff.order.Uint32(data[4:8]), tagGPSInfo)
+	gpsIFD, ok := tiff.pointerIn(ifd0, tagGPSInfo)
 	if !ok {
 		return Coordinates{}, false, nil
 	}

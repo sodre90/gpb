@@ -72,10 +72,10 @@ func (s *Store) WrittenOffTwins() ([]Twin, error) {
 	return twins, nil
 }
 
-// Forget removes an item's row, and the album memberships and selection that point at it,
-// as one. It is the only way a row leaves media_items. The duplicates command calls it for a
-// photograph still recorded under the key of the copy that stays, and the vault for one it
-// holds the sealed copy of.
+// Forget removes an item's row, the album memberships and selection that point at it, and
+// everything search and faces stored about it, as one. It is the only way a row leaves
+// media_items. The duplicates command calls it for a photograph still recorded under the key of
+// the copy that stays, and the vault for one it holds the sealed copy of.
 func (s *Store) Forget(mediaKey string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -86,6 +86,9 @@ func (s *Store) Forget(mediaKey string) error {
 	if err := takeOffLocalAlbumCounts(tx, mediaKey); err != nil {
 		return fmt.Errorf("forgetting an item: %w", err)
 	}
+	if err := eraseRecognition(tx, mediaKey); err != nil {
+		return fmt.Errorf("forgetting an item: %w", err)
+	}
 	for _, table := range []string{"album_items", "media_selection", "media_items"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE media_key = ?`, mediaKey); err != nil {
 			return fmt.Errorf("forgetting an item: %w", err)
@@ -93,6 +96,38 @@ func (s *Store) Forget(mediaKey string) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("forgetting an item: %w", err)
+	}
+	if s.forgotten != nil {
+		s.forgotten(mediaKey)
+	}
+	return nil
+}
+
+// OnForget installs what is told about each item Forget has removed, once the removal is
+// committed. It is set before the store is shared between goroutines.
+func (s *Store) OnForget(told func(mediaKey string)) {
+	s.forgotten = told
+}
+
+// eraseRecognition removes what the services said about an item, and whoever that leaves without a
+// single face, name and all.
+func eraseRecognition(tx *sql.Tx, mediaKey string) error {
+	for _, step := range []string{
+		`UPDATE recognition_state SET erasures = erasures + 1
+			WHERE EXISTS (SELECT 1 FROM picture_scans WHERE media_key = :key)
+			   OR EXISTS (SELECT 1 FROM faces WHERE media_key = :key)`,
+		`UPDATE people SET cover = NULL, cover_face_id = NULL
+			WHERE cover_face_id IN (SELECT id FROM faces WHERE media_key = :key)`,
+		`DELETE FROM people
+			WHERE id IN (SELECT person_id FROM faces WHERE media_key = :key)
+			  AND NOT EXISTS (SELECT 1 FROM faces WHERE person_id = people.id AND media_key != :key)`,
+		`DELETE FROM faces WHERE media_key = :key`,
+		`DELETE FROM picture_vectors WHERE media_key = :key`,
+		`DELETE FROM picture_scans WHERE media_key = :key`,
+	} {
+		if _, err := tx.Exec(step, sql.Named("key", mediaKey)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

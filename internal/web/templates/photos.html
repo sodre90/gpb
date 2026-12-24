@@ -14,57 +14,145 @@
 {{end}}
 {{end}}
 
+{{define "where-field"}}<label for="place">Where</label>
+<input type="search" id="place" name="place" value="{{.}}" placeholder="a town, an island, a country" autocomplete="off">{{end}}
+
 {{define "content"}}
 {{with .Data}}
 
-{{if .Search.Offered}}
+{{with .Person}}
+<section class="card people-head" aria-labelledby="person-label">
+  <div class="people-who">
+    {{if .CoverURL}}<img class="people-cover" src="{{.CoverURL}}" alt="" width="160" height="160">
+    {{else}}<span class="people-cover" aria-hidden="true"></span>{{end}}
+    <div>
+      <h2 id="person-label">{{.Label}}</h2>
+      <p class="muted">{{quantity .Photos "photo"}}{{if .Hidden}} · hidden from the People page{{end}} · <a href="/people">All people</a></p>
+    </div>
+  </div>
+  <form class="people-rename" method="post" action="/people/{{.ID}}/name">
+    <label for="person-name">Name</label>
+    <input type="text" id="person-name" name="name" value="{{.Name}}" maxlength="100" autocomplete="off" aria-describedby="person-name-hint">
+    <button type="submit">Save name</button>
+    <p class="muted small" id="person-name-hint">Leave it empty to take the name away.</p>
+  </form>
+  <div class="actions">
+    <form method="post" action="/people/{{.ID}}/hidden">
+      <input type="hidden" name="hidden" value="{{if .Hidden}}0{{else}}1{{end}}">
+      <button type="submit">{{if .Hidden}}Show again{{else}}Hide{{end}}</button>
+    </form>
+    <a class="btn" href="/people?merge={{.ID}}">Merge into…</a>
+    {{if $.Data.Query.Picking}}<a class="btn" href="{{$.Data.Query.DonePickingLink}}">Done picking</a>
+    {{else}}<a class="btn" href="{{$.Data.Query.PickingLink}}">Not this person…</a>{{end}}
+  </div>
+</section>
+{{end}}
+
+{{if or .SearchOn .Search.Offered}}
 <form class="place" method="get" action="/photos" role="search">
-  <label for="place">Where</label>
-  <input type="search" id="place" name="place" value="{{.Search.Query}}" placeholder="a town, an island, a country" autocomplete="off">
+  {{if .SearchOn}}
+  <div class="place-field">
+    <label for="find">What</label>
+    <input type="search" id="find" name="find" value="{{.Query.Find}}" placeholder="a dog on a beach" autocomplete="off">
+  </div>
+  {{end}}
+  {{if .Search.Offered}}
+  {{if .SearchOn}}<div class="place-field">{{template "where-field" .Search.Query}}</div>
+  {{else}}{{template "where-field" .Search.Query}}{{end}}
+  {{end}}
   {{with .Query.Kind}}<input type="hidden" name="kind" value="{{.}}">{{end}}
+  {{with .Query.Person}}<input type="hidden" name="person" value="{{.}}">{{end}}
+  {{if .Query.Picking}}<input type="hidden" name="pick" value="1">{{end}}
   <button type="submit">Find</button>
   {{if .Search.Query}}<a href="{{.Query.EverywhereLink}}">Everywhere</a>{{end}}
+  {{if .Query.Find}}<a href="{{.Query.AnythingLink}}">Anything</a>{{end}}
 </form>
 {{end}}
 
-{{if or .Items .Query.Kind .Search.Query}}
+{{if or .Items .Query.Kind .Search.Query .Query.Find .Person}}
 <nav class="kinds" aria-label="Photos or videos">
   {{range .Query.KindChoices}}<a href="{{.Link}}"{{if .Chosen}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
 </nav>
 {{end}}
 
-{{if .Search.Query}}
+{{if and .Search.Query (not .Search.Found)}}
   {{if .Search.Unavailable}}
   <p class="banner bad">The place could not be looked up just now — the lookup server did not answer.
     Nothing was remembered, so trying again asks it again.</p>
-  {{else if not .Search.Known}}
+  {{else}}
   <p class="muted">OpenStreetMap knows no place called “{{.Search.Query}}”.
     Try the name in its own language, or a larger place it is part of.</p>
+  {{end}}
+{{else if .Query.Find}}
+  {{if .Words.Unavailable}}
+  <p class="banner danger" role="status">The search service did not answer, so nothing could be searched just now.
+    <a href="{{.Query.AnythingLink}}">Show the photos without it</a>, or try again in a few minutes.</p>
+  {{else if not .Words.Indexed}}
+  <p class="muted" role="status">Nothing has been looked at yet, so there is nothing to search.
+    gpb works through the backup in the background; <a href="/settings#recognition">Settings</a> says how far it has got.</p>
   {{else}}
-  <p class="muted">
-    {{quantity .Total .PlacedNoun}} in <strong>{{.Search.Name}}</strong>
+  <p class="muted wrap">
+    {{quantity .Total .Query.Noun}} closest to “{{.Query.Find}}”{{if .Search.Query}} in <strong>{{.Search.Name}}</strong>{{end}}{{with .Person}} with {{.InPhrase}}{{end}}, best first.
+    {{if lt .Words.Indexed .Words.Library}}Search covers {{count .Words.Indexed}} of {{count .Words.Library}} backed-up files so far.{{end}}
+    {{if .Words.Unreadable}}{{count .Words.Unreadable}} of the files looked at could not be opened.{{end}}
+    {{if .Search.Query}}{{template "located-so-far" .Located}}{{end}}
+  </p>
+  {{end}}
+{{else if .Search.Query}}
+  <p class="muted{{if .Person}} wrap{{end}}">
+    {{quantity .Total .PlacedNoun}} in <strong>{{.Search.Name}}</strong>{{with .Person}} with {{.InPhrase}}{{end}}
     · {{count .Located.Located}} of {{count .Located.OnDisk}} backed-up files say where they were taken.
     {{template "located-so-far" .Located}}
   </p>
-  {{end}}
 {{else if .Items}}
 <p class="muted">
-  {{quantity .Total .Query.Noun}}{{if not .Query.Kind}} · {{count .BackedUp}} backed up{{end}} · newest first.
-  Click {{if eq .Query.Noun "video"}}a video to play it{{else}}a photo to look at it{{end}}.
+  {{quantity .Total .Query.Noun}}{{if not (or .Query.Kind .Query.Person)}} · {{count .BackedUp}} backed up{{end}} · newest first.
+  {{if not .Query.Picking}}Click {{if eq .Query.Noun "video"}}a video to play it{{else}}a photo to look at it{{end}}.{{end}}
   {{template "located-so-far" .Located}}
 </p>
 {{end}}
 
-{{if .Items}}
+{{/* No timeline while photos are being ticked: it takes the rows nobody is looking at out of the
+     page, and their ticks would go unsent with them. */}}
+{{if and .Items .Query.Picking}}
+<form method="post" action="/people/{{.Person.ID}}/remove-photos">
+  <div class="actions people-picktools">
+    <span class="grid-ticktools" hidden>
+      <button type="button" data-ticked="true">Select all</button>
+      <button type="button" data-ticked="false">Clear all</button>
+    </span>
+    <button type="submit" class="primary">Not this person</button>
+    <p class="muted small">Tick the photos on this page that they are not in, then press the button.</p>
+  </div>
+  {{template "pager" .}}
+  <div class="grid grid-picking" id="grid"{{if .VaultReady}} data-vault-ready="1"{{end}}>
+    {{range .Items}}{{template "gridcell" .}}{{end}}
+  </div>
+  {{template "pager" .}}
+  <div class="actions"><button type="submit" class="primary">Not this person</button></div>
+</form>
+{{else if .Items}}
 {{template "pager" .}}
-<div class="grid" id="grid" {{template "timeline-data" .Timeline}}{{if .VaultReady}} data-vault-ready="1"{{end}}>
-  {{range .Items}}{{template "gridcell" .Shown}}{{end}}
+<div class="grid" id="grid" {{if .Timeline.Cells}}{{template "timeline-data" .Timeline}}{{end}}{{if .VaultReady}} data-vault-ready="1"{{end}}>
+  {{range .Items}}{{template "gridcell" .}}{{end}}
 </div>
 {{template "pager" .}}
+{{else if .Query.Find}}
+  {{if .Words.Indexed}}
+  <section class="empty">
+    <p class="wrap">Search found no {{.Query.Noun}} to show{{if .Search.Query}} in {{.Search.Name}}{{end}}{{with .Person}} with {{.InPhrase}}{{end}}.</p>
+    <p><a href="/photos">Back to everything</a></p>
+  </section>
+  {{end}}
 {{else if and .Search.Query .Search.Known}}
 <section class="empty">
-  <p>No {{.PlacedNoun}} read so far was taken in {{.Search.Name}}.</p>
+  <p{{if .Person}} class="wrap"{{end}}>No {{.PlacedNoun}} read so far was taken in {{.Search.Name}}{{with .Person}} with {{.InPhrase}} in it{{end}}.</p>
   <p><a href="/photos">Back to everything</a></p>
+</section>
+{{else if and .Person (not .Search.Query)}}
+<section class="empty">
+  <p>No {{.Query.Noun}} here has this person in it.</p>
+  <p><a href="/people">Back to People</a></p>
 </section>
 {{else if and .Query.Kind (not .Search.Query)}}
 <section class="empty">
@@ -80,5 +168,6 @@
 
 {{end}}
 <script src="{{asset "/static/timeline.js"}}" defer></script>
+{{if .Data.Query.Picking}}<script src="{{asset "/static/review.js"}}" defer></script>{{end}}
 <script src="{{asset "/static/viewer.js"}}" defer></script>
 {{end}}
