@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 — 2026-12-24
 
 - **The Photos page and the app can show only videos, or only photos.** The choice stays while you
   search for a place, scroll, or turn a page. `/api/v1/photos` takes it as `kind=video` or
