@@ -213,6 +213,8 @@ fun MainScaffold(
                     items = state.photos,
                     total = state.photosTotal,
                     query = state.photosQuery,
+                    kind = state.photosKind,
+                    shown = state.photosShown,
                     loading = state.photosLoading,
                     loadingMore = state.photosLoadingMore,
                     refreshing = state.photosRefreshing,
@@ -223,6 +225,7 @@ fun MainScaffold(
                     imageLoader = app.mediaLoaders.libraryLoader,
                     resolveUrl = { app.apiClient.resolveUrl(it) },
                     onQueryChange = { viewModel.setPhotosQuery(it) },
+                    onKindChange = { viewModel.setPhotosKind(it) },
                     onRefresh = { viewModel.refreshPhotos(reset = true, pullToRefresh = true) },
                     onLoadMore = { viewModel.refreshPhotos(reset = false) },
                     onOpenItem = { idx ->

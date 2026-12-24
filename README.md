@@ -69,6 +69,9 @@ moving, because each thumbnail is one request to Google and a drag across a deca
 thousands of them. Click a photo to look at it full size, from the file on disk; the arrow keys
 step through the whole library from there.
 
+**All**, **Photos** and **Videos** above the grid keep one kind and leave out the other, on the web
+page and in the Android app, together with whatever place is being searched for.
+
 Type a place into the box above the grid — a town, an island, a country — and the grid is
 narrowed to the photos taken there. Where a photo was taken is read once out of the backed-up
 file itself, from the GPS tag a phone writes, so this works for everything on disk and needs

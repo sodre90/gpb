@@ -3,7 +3,6 @@ package web
 import (
 	"log"
 	"net/http"
-	"net/url"
 
 	"gpb/internal/store"
 )
@@ -24,6 +23,7 @@ type photosView struct {
 	NextPage int
 	BackedUp int
 	Timeline timeline
+	Query    photosQuery
 	Search   placeSearch
 	// Located is how far the sweep reading each file for its place has got. Until it has
 	// finished, a search is over part of the library, and the page has to say so.
@@ -31,12 +31,22 @@ type photosView struct {
 	VaultReady bool
 }
 
+// PlacedNoun is what the page calls what it found in a place, where "item" would read oddly.
+func (v photosView) PlacedNoun() string {
+	if v.Query.Kind == store.KindVideo {
+		return "video"
+	}
+	return "photo"
+}
+
 func (s *Server) handlePhotos(w http.ResponseWriter, r *http.Request) {
-	search, where := s.searchFor(r.Context(), placeQuery(r))
-	view, err := s.photosView(pageNumber(r), search, where)
+	query := photosQueryFrom(r)
+	search, where := s.searchFor(r.Context(), query.Place)
+	query.Place, where.Kind = search.Query, query.Kind
+	view, err := s.photosView(pageNumber(r), query, search, where)
 	if err == nil && search.Query != "" && !search.Found() {
 		// A name that found nothing narrows the grid to nothing, not to everything.
-		view = photosView{Search: search, Located: view.Located}
+		view = photosView{Query: query, Search: search, Located: view.Located}
 	}
 	if err != nil {
 		log.Printf("web: building the photo grid: %v", err)
@@ -50,7 +60,7 @@ func (s *Server) handlePhotos(w http.ResponseWriter, r *http.Request) {
 	render(w, http.StatusOK, "photos", data)
 }
 
-func (s *Server) photosView(page int, search placeSearch, where store.Where) (photosView, error) {
+func (s *Server) photosView(page int, query photosQuery, search placeSearch, where store.Where) (photosView, error) {
 	total, err := s.store.EveryItemCount(where)
 	if err != nil {
 		return photosView{}, err
@@ -72,7 +82,7 @@ func (s *Server) photosView(page int, search placeSearch, where store.Where) (ph
 	if err != nil {
 		return photosView{}, err
 	}
-	timeline, err := timelineFor(cellsURLFor(search), months, total, page)
+	timeline, err := timelineFor(query.cellsLink(), months, total, page)
 	if err != nil {
 		return photosView{}, err
 	}
@@ -86,6 +96,7 @@ func (s *Server) photosView(page int, search placeSearch, where store.Where) (ph
 		Page: page, Pages: pages, PrevPage: page - 1, NextPage: page + 1,
 		Items:    make([]itemCell, 0, len(items)),
 		Timeline: timeline,
+		Query:    query,
 		Search:   search,
 		Located:  located,
 	}
@@ -93,13 +104,4 @@ func (s *Server) photosView(page int, search placeSearch, where store.Where) (ph
 		view.Items = append(view.Items, cellFor(item, false))
 	}
 	return view, nil
-}
-
-// cellsURLFor is where the timeline fetches its windows from: the same grid, narrowed the same
-// way, or the fetched cells would show the whole library under a heading naming one place.
-func cellsURLFor(search placeSearch) string {
-	if !search.Found() {
-		return "/photos/cells"
-	}
-	return "/photos/cells?place=" + url.QueryEscape(search.Query)
 }

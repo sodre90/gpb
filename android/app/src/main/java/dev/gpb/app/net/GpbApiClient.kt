@@ -230,14 +230,16 @@ class GpbApiClient(
     suspend fun photos(
         offset: Int = 0,
         limit: Int = 60,
-        query: String = ""
+        query: String = "",
+        kind: String = "all"
     ): PhotosResponse {
         val url = buildUrl(
             listOf("api", "v1", "photos"),
             mapOf(
                 "offset" to offset.toString(),
                 "limit" to limit.toString(),
-                "q" to query.trim().ifEmpty { null }
+                "q" to query.trim().ifEmpty { null },
+                "kind" to kind
             )
         )
         val req = Request.Builder().url(url).get().build()

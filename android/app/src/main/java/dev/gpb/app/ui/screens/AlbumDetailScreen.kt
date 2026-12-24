@@ -51,8 +51,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +69,7 @@ import coil.request.ImageRequest
 import dev.gpb.app.data.ApiAlbum
 import dev.gpb.app.data.ApiItem
 import dev.gpb.app.ui.components.ConfirmDialog
+import dev.gpb.app.ui.components.LoadMoreNearTheEnd
 import dev.gpb.app.ui.components.TextPromptDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,15 +109,13 @@ fun AlbumDetailScreen(
         if (uris.isNotEmpty()) onUploadUris(uris)
     }
 
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            hasMore && !loadingMore && items.isNotEmpty() && lastVisible >= items.size - 15
-        }
-    }
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) onLoadMore()
-    }
+    LoadMoreNearTheEnd(
+        gridState,
+        loadedCount = items.size,
+        hasMore = hasMore,
+        firstPageLoading = loading,
+        onLoadMore = onLoadMore
+    )
 
     Scaffold(
         topBar = {

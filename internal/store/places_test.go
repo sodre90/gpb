@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -86,5 +87,55 @@ func TestPlacesAreRememberedAsTyped(t *testing.T) {
 	unknown, found, _ := store.CachedPlace("atlantis")
 	if !found || unknown.Found {
 		t.Errorf("the unknown name came back as found=%v %+v", found, unknown)
+	}
+}
+
+// The kind narrows the page, its count and its months alike, and alongside a place.
+func TestTheGridCanHoldOnlyVideosOrOnlyPhotos(t *testing.T) {
+	store := openTestStore(t)
+	for _, item := range []MediaItem{
+		{MediaKey: "clip-island", Filename: "a.mp4", CapturedAt: noon, IsVideo: true},
+		{MediaKey: "clip-city", Filename: "b.mp4", CapturedAt: noon, IsVideo: true},
+		{MediaKey: "still-island", Filename: "c.jpg", CapturedAt: noon},
+	} {
+		if err := store.UpsertItem(item, noon); err != nil {
+			t.Fatalf("seeding %s: %v", item.MediaKey, err)
+		}
+	}
+	if err := store.MarkLocated([]Location{
+		{MediaKey: "clip-island", Latitude: 28.4, Longitude: -14.0, Known: true},
+		{MediaKey: "clip-city", Latitude: 47.5, Longitude: 19.0, Known: true},
+		{MediaKey: "still-island", Latitude: 28.4, Longitude: -14.0, Known: true},
+	}, noon); err != nil {
+		t.Fatalf("recording locations: %v", err)
+	}
+	canaries := &Area{South: 27.9, North: 28.8, West: -14.6, East: -13.8}
+
+	for _, narrowed := range []struct {
+		name  string
+		where Where
+		want  []string
+	}{
+		{"both", Where{}, []string{"clip-city", "clip-island", "still-island"}},
+		{"videos", Where{Kind: KindVideo}, []string{"clip-city", "clip-island"}},
+		{"photos", Where{Kind: KindPhoto}, []string{"still-island"}},
+		{"videos in a place", Where{Kind: KindVideo, Within: canaries}, []string{"clip-island"}},
+	} {
+		items, err := store.EveryItemPage(narrowed.where, 0, 10)
+		if err != nil {
+			t.Fatalf("%s: %v", narrowed.name, err)
+		}
+		var keys []string
+		for _, item := range items {
+			keys = append(keys, item.MediaKey)
+		}
+		if !slices.Equal(keys, narrowed.want) {
+			t.Errorf("%s holds %v, want %v", narrowed.name, keys, narrowed.want)
+		}
+		count, _ := store.EveryItemCount(narrowed.where)
+		months, _ := store.EveryItemMonths(narrowed.where)
+		if count != len(narrowed.want) || len(months) != 1 || months[0].Count != count {
+			t.Errorf("%s counts %d in months %v, want %d", narrowed.name, count, months, len(narrowed.want))
+		}
 	}
 }

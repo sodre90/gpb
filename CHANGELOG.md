@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The Photos page and the app can show only videos, or only photos.** The choice stays while you
+  search for a place, scroll, or turn a page. `/api/v1/photos` takes it as `kind=video` or
+  `kind=photo`.
+- **The Android app scrolls through the whole library.** The Photos tab, and any album, stopped after
+  the first page or two, so most photos could only be reached by searching for them.
+
 ## 0.6.0 — 2026-12-23
 
 - **There is an encrypted vault for what should not lie on a disk in the clear.** Photos, videos

@@ -9,10 +9,13 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -305,4 +308,26 @@ fun AuthenticatedVideoPlayer(
         },
         modifier = modifier.fillMaxSize()
     )
+}
+
+private const val CELLS_LEFT_WHEN_LOADING_MORE = 15
+
+/** Asks for the next page each time the grid is scrolled close to the last cell loaded so far. */
+@Composable
+fun LoadMoreNearTheEnd(
+    gridState: LazyGridState,
+    loadedCount: Int,
+    hasMore: Boolean,
+    firstPageLoading: Boolean,
+    onLoadMore: () -> Unit
+) {
+    val nearTheEnd by remember(gridState, loadedCount) {
+        derivedStateOf {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            loadedCount > 0 && lastVisible >= loadedCount - CELLS_LEFT_WHEN_LOADING_MORE
+        }
+    }
+    LaunchedEffect(nearTheEnd, loadedCount, hasMore, firstPageLoading) {
+        if (nearTheEnd && hasMore && !firstPageLoading) onLoadMore()
+    }
 }

@@ -54,9 +54,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,6 +73,10 @@ import coil.request.ImageRequest
 import dev.gpb.app.data.ApiAlbum
 import dev.gpb.app.data.ApiItem
 import dev.gpb.app.data.ApiVaultAlbum
+import dev.gpb.app.state.PhotosListing
+import dev.gpb.app.ui.components.LoadMoreNearTheEnd
+
+private val photoKinds = listOf("all" to "All", "photo" to "Photos", "video" to "Videos")
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -81,6 +84,8 @@ fun PhotosScreen(
     items: List<ApiItem>,
     total: Int,
     query: String,
+    kind: String,
+    shown: PhotosListing,
     loading: Boolean,
     loadingMore: Boolean,
     refreshing: Boolean,
@@ -91,6 +96,7 @@ fun PhotosScreen(
     imageLoader: ImageLoader,
     resolveUrl: (String) -> String,
     onQueryChange: (String) -> Unit,
+    onKindChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenItem: (index: Int) -> Unit,
@@ -99,21 +105,19 @@ fun PhotosScreen(
     onCreateLocalAlbumAndAdd: (title: String, mediaKeys: List<String>) -> Unit,
     onSendSelectionToVault: (mediaKeys: List<String>, mode: String, notes: String, tags: String, albumId: String) -> Unit
 ) {
-    val gridState = rememberLazyGridState()
+    val gridState = key(kind, shown) { rememberLazyGridState() }
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selectionMode = selectedKeys.isNotEmpty()
     var showLocalAlbumDialog by remember { mutableStateOf(false) }
     var showVaultDialog by remember { mutableStateOf(false) }
 
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            hasMore && !loadingMore && items.isNotEmpty() && lastVisible >= items.size - 15
-        }
-    }
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) onLoadMore()
-    }
+    LoadMoreNearTheEnd(
+        gridState,
+        loadedCount = items.size,
+        hasMore = hasMore,
+        firstPageLoading = loading || refreshing,
+        onLoadMore = onLoadMore
+    )
 
     Scaffold(
         topBar = {
@@ -177,8 +181,21 @@ fun PhotosScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp)
-                            .padding(bottom = 8.dp)
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        photoKinds.forEach { (key, label) ->
+                            FilterChip(
+                                selected = kind == key,
+                                onClick = { onKindChange(key) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -205,7 +222,11 @@ fun PhotosScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = if (query.isBlank()) "No photos yet" else "No matching photos",
+                            text = when {
+                                query.isNotBlank() -> "Nothing matches"
+                                kind == "video" -> "No videos yet"
+                                else -> "No photos yet"
+                            },
                             style = MaterialTheme.typography.titleMedium
                         )
                     }

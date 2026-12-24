@@ -7,9 +7,9 @@
 {{define "pager"}}
 {{if gt .Pages 1}}
 <nav class="pager" aria-label="Grid pages">
-  {{if gt .Page 1}}<a href="/photos?page={{.PrevPage}}{{if .Search.Query}}&place={{.Search.Query}}{{end}}">← Newer page</a>{{end}}
+  {{if gt .Page 1}}<a href="{{.Query.PageLink .PrevPage}}">← Newer page</a>{{end}}
   <span class="muted">Page {{.Page}} of {{.Pages}}</span>
-  {{if lt .Page .Pages}}<a href="/photos?page={{.NextPage}}{{if .Search.Query}}&place={{.Search.Query}}{{end}}">Older page →</a>{{end}}
+  {{if lt .Page .Pages}}<a href="{{.Query.PageLink .NextPage}}">Older page →</a>{{end}}
 </nav>
 {{end}}
 {{end}}
@@ -21,9 +21,16 @@
 <form class="place" method="get" action="/photos" role="search">
   <label for="place">Where</label>
   <input type="search" id="place" name="place" value="{{.Search.Query}}" placeholder="a town, an island, a country" autocomplete="off">
+  {{with .Query.Kind}}<input type="hidden" name="kind" value="{{.}}">{{end}}
   <button type="submit">Find</button>
-  {{if .Search.Query}}<a href="/photos">Everything</a>{{end}}
+  {{if .Search.Query}}<a href="{{.Query.EverywhereLink}}">Everywhere</a>{{end}}
 </form>
+{{end}}
+
+{{if or .Items .Query.Kind .Search.Query}}
+<nav class="kinds" aria-label="Photos or videos">
+  {{range .Query.KindChoices}}<a href="{{.Link}}"{{if .Chosen}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+</nav>
 {{end}}
 
 {{if .Search.Query}}
@@ -35,15 +42,15 @@
     Try the name in its own language, or a larger place it is part of.</p>
   {{else}}
   <p class="muted">
-    {{quantity .Total "photo"}} in <strong>{{.Search.Name}}</strong>
+    {{quantity .Total .PlacedNoun}} in <strong>{{.Search.Name}}</strong>
     · {{count .Located.Located}} of {{count .Located.OnDisk}} backed-up files say where they were taken.
     {{template "located-so-far" .Located}}
   </p>
   {{end}}
 {{else if .Items}}
 <p class="muted">
-  {{quantity .Total "item"}} · {{count .BackedUp}} backed up · newest first.
-  Click a photo to look at it.
+  {{quantity .Total .Query.Noun}}{{if not .Query.Kind}} · {{count .BackedUp}} backed up{{end}} · newest first.
+  Click {{if eq .Query.Noun "video"}}a video to play it{{else}}a photo to look at it{{end}}.
   {{template "located-so-far" .Located}}
 </p>
 {{end}}
@@ -56,7 +63,12 @@
 {{template "pager" .}}
 {{else if and .Search.Query .Search.Known}}
 <section class="empty">
-  <p>No photo read so far was taken in {{.Search.Name}}.</p>
+  <p>No {{.PlacedNoun}} read so far was taken in {{.Search.Name}}.</p>
+  <p><a href="/photos">Back to everything</a></p>
+</section>
+{{else if and .Query.Kind (not .Search.Query)}}
+<section class="empty">
+  <p>No {{.Query.Noun}} has been listed yet.</p>
   <p><a href="/photos">Back to everything</a></p>
 </section>
 {{else if not .Search.Query}}

@@ -13,10 +13,19 @@ type Area struct {
 	South, North, West, East float64
 }
 
+// MediaKind tells photos from videos. The zero value is both.
+type MediaKind string
+
+const (
+	KindPhoto MediaKind = "photo"
+	KindVideo MediaKind = "video"
+)
+
 // Where narrows the whole-library grid. The zero value is the whole library.
 type Where struct {
 	Within   *Area
 	Filename string
+	Kind     MediaKind
 }
 
 func (w Where) clause() (string, []any) {
@@ -30,6 +39,12 @@ func (w Where) clause() (string, []any) {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
 		parts = append(parts, `LOWER(filename) LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escaped+"%")
+	}
+	switch w.Kind {
+	case KindPhoto:
+		parts = append(parts, `is_video = 0`)
+	case KindVideo:
+		parts = append(parts, `is_video = 1`)
 	}
 	if len(parts) == 0 {
 		return "", nil

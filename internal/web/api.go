@@ -296,6 +296,7 @@ func (s *Server) handleAPIPhotos(w http.ResponseWriter, r *http.Request) {
 			where = store.Where{Filename: q}
 		}
 	}
+	where.Kind = mediaKind(r)
 
 	total, err := s.store.EveryItemCount(where)
 	if err != nil {

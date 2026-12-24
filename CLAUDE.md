@@ -13,7 +13,7 @@ is written down there with the measurement that produced it.
 
 ```bash
 go build ./...
-go test ./...              # 642 tests across 16 packages
+go test ./...              # 649 tests across 16 packages
 cd spike && go test ./...  # the Phase 0 protocol spike, a separate module
 cd android && ./gradlew testDebugUnitTest assembleDebug  # the Android app; JDK 21 and the SDK
 ```

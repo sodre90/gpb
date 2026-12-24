@@ -23,6 +23,7 @@ import dev.gpb.app.net.TofuTrustManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -57,6 +58,9 @@ data class UploadProgressState(
     val totalBytes: Long = -1L
 )
 
+/** What a list of photos was asked for with, so a new list can start at its top. */
+data class PhotosListing(val query: String = "", val kind: String = "all")
+
 data class UiState(
     val isAuthenticated: Boolean = false,
     val isCheckingSession: Boolean = true,
@@ -81,6 +85,8 @@ data class UiState(
     val photosHasMore: Boolean = false,
     val photosNextOffset: Int = 0,
     val photosQuery: String = "",
+    val photosKind: String = "all",
+    val photosShown: PhotosListing = PhotosListing(),
     val photosLoading: Boolean = false,
     val photosLoadingMore: Boolean = false,
     val photosRefreshing: Boolean = false,
@@ -146,6 +152,8 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     private var downloadJob: Job? = null
     private var uploadJob: Job? = null
     private var photosSearchJob: Job? = null
+    private var photosLoadJob: Job? = null
+    private var albumItemsLoadJob: Job? = null
     private var albumsSearchJob: Job? = null
     private var vaultSearchJob: Job? = null
     @Volatile
@@ -469,29 +477,49 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
         }
     }
 
+    fun setPhotosKind(kind: String) {
+        if (kind == _state.value.photosKind) return
+        photosSearchJob?.cancel()
+        _state.update {
+            it.copy(
+                photosKind = kind,
+                photos = emptyList(),
+                photosTotal = 0,
+                photosHasMore = false,
+                photosNextOffset = 0
+            )
+        }
+        refreshPhotos(reset = true)
+    }
+
     fun refreshPhotos(reset: Boolean = true, pullToRefresh: Boolean = false) {
         val current = _state.value
-        if (!reset && (current.photosLoadingMore || !current.photosHasMore)) return
+        val listing = PhotosListing(current.photosQuery, current.photosKind)
+        val pageIsLoading = current.photosLoading || current.photosRefreshing || current.photosLoadingMore
+        if (!reset && (pageIsLoading || !current.photosHasMore || listing != current.photosShown)) return
         val offset = if (reset) 0 else current.photosNextOffset
-        val query = current.photosQuery
 
-        viewModelScope.launch {
-            _state.update {
-                if (reset) {
-                    it.copy(
-                        photosLoading = !pullToRefresh,
-                        photosRefreshing = pullToRefresh
-                    )
-                } else {
-                    it.copy(photosLoadingMore = true)
-                }
-            }
+        photosLoadJob?.cancel()
+        _state.update {
+            it.copy(
+                photosLoading = reset && !pullToRefresh,
+                photosRefreshing = reset && pullToRefresh,
+                photosLoadingMore = !reset
+            )
+        }
+        photosLoadJob = viewModelScope.launch {
             try {
-                val resp = app.apiClient.photos(offset = offset, limit = 60, query = query)
+                val resp = app.apiClient.photos(
+                    offset = offset,
+                    limit = 60,
+                    query = listing.query,
+                    kind = listing.kind
+                )
                 _state.update { s ->
                     val merged = if (reset) resp.items else (s.photos + resp.items).distinctBy { it.mediaKey }
                     s.copy(
                         photos = merged,
+                        photosShown = listing,
                         photosTotal = resp.total,
                         photosHasMore = resp.hasMore,
                         photosNextOffset = resp.nextOffset,
@@ -501,6 +529,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     )
                 }
             } catch (e: Throwable) {
+                ensureActive() // a cancelled request that fails still arrives here with its own error
                 _state.update {
                     it.copy(
                         photosLoading = false,
@@ -660,9 +689,12 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     }
 
     fun closeAlbum() {
+        albumItemsLoadJob?.cancel()
         _state.update {
             it.copy(
                 activeAlbum = null,
+                albumItemsLoading = false,
+                albumItemsLoadingMore = false,
                 albumItems = emptyList(),
                 albumItemsTotal = 0,
                 albumItemsHasMore = false,
@@ -673,13 +705,14 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
 
     fun loadAlbumItems(albumId: String, reset: Boolean = true) {
         val current = _state.value
-        if (!reset && (current.albumItemsLoadingMore || !current.albumItemsHasMore)) return
+        if (current.activeAlbum?.id != albumId) return
+        val pageIsLoading = current.albumItemsLoading || current.albumItemsLoadingMore
+        if (!reset && (pageIsLoading || !current.albumItemsHasMore)) return
         val offset = if (reset) 0 else current.albumItemsNextOffset
 
-        viewModelScope.launch {
-            _state.update {
-                if (reset) it.copy(albumItemsLoading = true) else it.copy(albumItemsLoadingMore = true)
-            }
+        albumItemsLoadJob?.cancel()
+        _state.update { it.copy(albumItemsLoading = reset, albumItemsLoadingMore = !reset) }
+        albumItemsLoadJob = viewModelScope.launch {
             try {
                 val resp = app.apiClient.albumItems(albumId, offset = offset, limit = 60)
                 _state.update { s ->
@@ -697,6 +730,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     )
                 }
             } catch (e: Throwable) {
+                ensureActive()
                 _state.update {
                     it.copy(albumItemsLoading = false, albumItemsLoadingMore = false)
                 }

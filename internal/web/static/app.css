@@ -876,7 +876,8 @@ table.albums td.albums-star {
   padding: 0.48rem 0.95rem;
 }
 
-.albums-pills {
+.albums-pills,
+.kinds {
   display: inline-flex;
   padding: 0.18rem;
   border-radius: 999px;
@@ -885,7 +886,8 @@ table.albums td.albums-star {
   box-shadow: var(--shadow-sm);
 }
 
-.albums-pill {
+.albums-pill,
+.kinds a {
   padding: 0.32rem 0.8rem;
   border: 0;
   border-radius: 999px;
@@ -896,12 +898,14 @@ table.albums td.albums-star {
   font-weight: 500;
 }
 
-.albums-pill:hover {
+.albums-pill:hover,
+.kinds a:hover {
   color: var(--ink);
   background: var(--tint);
 }
 
-.albums-pill[aria-pressed="true"] {
+.albums-pill[aria-pressed="true"],
+.kinds a[aria-current] {
   background: var(--accent);
   color: #ffffff;
   font-weight: 600;
@@ -956,6 +960,19 @@ table.albums td.albums-star {
 
 .place a {
   font-size: var(--t-small);
+}
+
+/* ---- photos or videos ---- */
+
+.kinds {
+  display: flex;
+  width: fit-content;
+}
+
+.kinds a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 
 table.albums th.albums-cover,
@@ -1842,6 +1859,7 @@ iframe.vnc {
   .albums-favourites,
   .albums-grouping,
   .albums-pill,
+  .kinds a,
   .vault-tab {
     min-height: 44px;
     box-sizing: border-box;

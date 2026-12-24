@@ -40,6 +40,7 @@ var components = map[string]string{
 	"dropzone":      "the drag-and-drop file upload box and its progress bar on the vault page",
 	"empty":         "what a page says when it has nothing to show",
 	"grid":          "the item grid, its cells, and the picking gesture over them",
+	"kinds":         "all, photos or videos: the filter on the Photos page",
 	"kv":            "a key-and-value table",
 	"library-form":  "the whole-library selector on the albums page",
 	"login-hero":    "the centered sign-in hero card emblem and subtitle",
