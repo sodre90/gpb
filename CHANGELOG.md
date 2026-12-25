@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-25
 
 - **Every photo can be given a description.** With a chat server whose model can see pictures, gpb
   writes two or three sentences about each backed-up photo, and Info shows them, on the web and in
@@ -11,9 +11,10 @@
   server is awake. On the machine it was measured on a picture took about 0.2 s with four at once,
   which makes 100,000 pictures between five and six hours, and longer with many HEICs and videos,
   whose pictures come from Google at one a second: the first pass can take more than one night, and
-  after it there is only what is new. The descriptions are machine-written, can be wrong, and are not used by
-  the search. Moving a photo to the vault erases its description, and Settings can delete them all.
-  `/api/v1/photos/{key}/info` carries the text as `description`, beside a `description_state`.
+  after it there is only what is new. The descriptions are machine-written, can be wrong, and are
+  not used by the search. Moving a photo to the vault erases its description, and Settings can
+  delete them all. `/api/v1/photos/{key}/info` carries the text as `description`, beside a
+  `description_state`.
 - **The Android app goes to the next photo when you swipe.** An open photo took every drag for
   itself, zoomed in or not, in the library and in the vault alike. Now it does so only while it is
   zoomed in.
