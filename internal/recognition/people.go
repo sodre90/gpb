@@ -19,9 +19,61 @@ const (
 	coversAtOnce  = 4
 )
 
+// PeopleState says how far looking for the people in one photo has got. Off also stands for a photo
+// that is not backed up: only what is on disk is ever looked at.
+type PeopleState string
+
+const (
+	PeopleOff     PeopleState = "off"
+	PeopleWaiting PeopleState = "waiting"
+	PeopleDone    PeopleState = "done"
+)
+
+// PhotoPeople is who is to be shown for one photo. People found earlier are there whatever the
+// state.
+type PhotoPeople struct {
+	People []Person
+	State  PeopleState
+}
+
 // People lists everybody, the named first and then those in the most photos.
 func (s *Service) People(includeHidden bool) ([]Person, error) {
 	return s.store.People(includeHidden)
+}
+
+// PeopleIn is everybody not hidden who has a face in the item, in the order People lists them.
+func (s *Service) PeopleIn(item store.MediaItem) (PhotoPeople, error) {
+	// The state is read first: the sweep saves a picture's faces and its scan together, and read the
+	// other way round a save between the two would answer "done" with nobody in the photo.
+	state, err := s.peopleState(item)
+	if err != nil {
+		return PhotoPeople{}, err
+	}
+	people, err := s.store.PeopleIn(item.MediaKey)
+	if err != nil {
+		return PhotoPeople{}, err
+	}
+	return PhotoPeople{People: people, State: state}, nil
+}
+
+func (s *Service) peopleState(item store.MediaItem) (PeopleState, error) {
+	looked, err := s.store.LookedForFaces(item.MediaKey)
+	switch {
+	case err != nil:
+		return "", err
+	case looked:
+		return PeopleDone, nil
+	case s.faces == nil, item.LocalPath == "":
+		return PeopleOff, nil
+	}
+	stopped, err := s.store.FaceScanningStopped()
+	switch {
+	case err != nil:
+		return "", err
+	case stopped:
+		return PeopleOff, nil
+	}
+	return PeopleWaiting, nil
 }
 
 func (s *Service) Person(id int64) (Person, error) { return s.store.Person(id) }

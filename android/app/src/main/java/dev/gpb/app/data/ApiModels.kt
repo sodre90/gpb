@@ -122,6 +122,28 @@ data class PhotoSearchResponse(
     val library: Int = 0
 )
 
+// --- What is in one photo ---
+
+private const val NOT_OFFERED = "off"
+private const val NOT_LOOKED_AT_YET = "waiting"
+
+@Serializable
+data class PhotoInfoResponse(
+    val people: List<ApiPerson> = emptyList(),
+    @SerialName("people_state") val peopleState: String = NOT_OFFERED,
+    val description: String? = null,
+    @SerialName("description_state") val descriptionState: String = NOT_OFFERED
+) {
+    val peopleFound: List<ApiPerson> get() = people.distinctBy { it.id }
+
+    val peopleAwaited: Boolean get() = peopleState == NOT_LOOKED_AT_YET
+
+    val descriptionFound: String? get() = description?.trim()?.takeIf { it.isNotEmpty() }
+
+    val descriptionAwaited: Boolean
+        get() = descriptionState == NOT_LOOKED_AT_YET && descriptionFound == null
+}
+
 // --- People ---
 
 @Serializable

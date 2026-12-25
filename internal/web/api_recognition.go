@@ -97,6 +97,32 @@ func (s *Server) handleAPIPhotoSearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleAPIPhotoInfo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	held, err := s.store.Items([]string{r.PathValue("key")})
+	switch {
+	case err != nil:
+		writeAPIFailure(w, err)
+		return
+	case len(held) == 0:
+		writeAPIError(w, http.StatusNotFound, "there is no such photo")
+		return
+	}
+	found, err := s.recognition.PeopleIn(held[0])
+	if err != nil {
+		writeAPIFailure(w, err)
+		return
+	}
+	people := make([]apiPerson, 0, len(found.People))
+	for _, person := range found.People {
+		people = append(people, apiPersonFor(person))
+	}
+	writeVaultJSON(w, http.StatusOK, map[string]any{
+		"people":       people,
+		"people_state": found.State,
+	})
+}
+
 func (s *Server) handleAPIPeople(w http.ResponseWriter, r *http.Request) {
 	everybody := r.URL.Query().Get("hidden") == "1"
 	people, err := s.recognition.People(everybody)

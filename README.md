@@ -104,7 +104,8 @@ for each person. A person is made once the same face turns up in three different
 give them a name, hide the ones you do not care about, merge two that are one (gpb asks "Are these
 the same person?" where it is not sure), and take photos away from somebody they were wrongly given
 to. The grouping is a guess and it will get some wrong. **Delete all face data** in Settings erases
-every face, person and name at once.
+every face, person and name at once. While you look at one photo, **Info** lists the people in it,
+each leading to their photos.
 
 gpb works through the backup in the background, newest first, and the pages say how far it has got;
 the first pass over a large library takes many hours. Only what is on disk is looked at. For what it

@@ -21,6 +21,7 @@ import dev.gpb.app.data.PatchAlbumRequest
 import dev.gpb.app.data.PatchPersonRequest
 import dev.gpb.app.data.PatchVaultItemRequest
 import dev.gpb.app.data.PeopleResponse
+import dev.gpb.app.data.PhotoInfoResponse
 import dev.gpb.app.data.PhotoSearchResponse
 import dev.gpb.app.data.PhotosResponse
 import dev.gpb.app.data.RemovePhotosRequest
@@ -277,6 +278,12 @@ class GpbApiClient(
                 "limit" to SEARCH_LIMIT.toString()
             )
         )
+        val req = Request.Builder().url(url).get().build()
+        return executeJson(req)
+    }
+
+    suspend fun photoInfo(mediaKey: String): PhotoInfoResponse {
+        val url = buildUrl(listOf("api", "v1", "photos", mediaKey, "info"))
         val req = Request.Builder().url(url).get().build()
         return executeJson(req)
     }

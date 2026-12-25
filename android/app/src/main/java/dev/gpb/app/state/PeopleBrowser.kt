@@ -93,17 +93,30 @@ data class PeopleState(
             .map { it.replacing(person) },
         page = page?.let { if (it.person.id == person.id) it.copy(person = person) else it }
     )
+
+    /** A page put back after others covered it. Whatever was on its way for it then was dropped. */
+    fun uncovering(covered: PersonPhotos): PeopleState = copy(
+        page = covered.copy(
+            person = people.find { it.id == covered.person.id } ?: covered.person,
+            loading = false,
+            loadingMore = false,
+            refreshing = false
+        )
+    )
 }
 
 /**
  * The People screen and one person's photos. A change is shown only once the server has made it, and
  * is followed by a fresh list, which replaces any list asked for before the change.
+ *
+ * `state.page` is always the page of the topmost [PersonLayer], even while photos lie over it.
  */
 class PeopleBrowser(
     private val api: GpbApiClient,
     private val scope: CoroutineScope,
     private val toast: (String) -> Unit,
-    private val onFailure: FailureHandler
+    private val onFailure: FailureHandler,
+    private val layers: Layers = Layers()
 ) {
     private val _state = MutableStateFlow(PeopleState())
     val state: StateFlow<PeopleState> = _state.asStateFlow()
@@ -120,6 +133,7 @@ class PeopleBrowser(
     fun close() {
         listJob?.cancel()
         pageJob?.cancel()
+        layers.clear()
         _state.update { it.copy(open = false, loading = false, page = null) }
     }
 
@@ -127,6 +141,7 @@ class PeopleBrowser(
         listJob?.cancel()
         pageJob?.cancel()
         changeJob?.cancel()
+        layers.clear()
         _state.value = PeopleState()
     }
 
@@ -155,13 +170,23 @@ class PeopleBrowser(
     }
 
     fun openPerson(person: ApiPerson) {
+        val tappedInAPhoto = layers.top is ViewerLayer
+        layers.pushPerson(_state.value.page)
         _state.update { it.copy(page = PersonPhotos(person)) }
         loadPhotos(reset = true)
+        // Their screen offers the others to merge into, and the People screen may never have been open.
+        if (tappedInAPhoto) reload()
     }
 
     fun closePerson() {
         pageJob?.cancel()
-        _state.update { it.copy(page = null) }
+        val uncovered = layers.removeTopPerson()
+        if (uncovered == null) {
+            _state.update { it.copy(page = null) }
+            return
+        }
+        _state.update { it.uncovering(uncovered.page) }
+        if (uncovered.needsReload) loadPhotos(reset = true)
     }
 
     fun setKind(kind: String) {
@@ -208,15 +233,13 @@ class PeopleBrowser(
 
     fun rename(personId: Long, name: String) {
         change("Could not save the name.", { rename(personId, name) }) {
-            val renamed = api.patchPerson(personId, name = name.trim())
-            applyThenReload { it.updating(renamed) }
+            adoptChange(api.patchPerson(personId, name = name.trim()))
         }
     }
 
     fun setHidden(personId: Long, hidden: Boolean) {
         change("Could not change who is hidden.", { setHidden(personId, hidden) }) {
-            val changed = api.patchPerson(personId, hidden = hidden)
-            applyThenReload { it.updating(changed) }
+            adoptChange(api.patchPerson(personId, hidden = hidden))
         }
     }
 
@@ -244,12 +267,14 @@ class PeopleBrowser(
 
     /** Something left the library, a move to the vault for one, and took its faces along. */
     fun libraryChanged() {
-        if (!_state.value.open) {
+        layers.changeCovered { it.copy(outdated = true) }
+        val personShown = _state.value.page != null
+        if (!_state.value.open && !personShown) {
             forgetPeople()
             return
         }
         reload()
-        if (_state.value.page != null) loadPhotos(reset = true)
+        if (personShown) loadPhotos(reset = true)
     }
 
     private fun forgetPeople() {
@@ -281,7 +306,21 @@ class PeopleBrowser(
         reloadThen(next)
     }
 
+    private fun adoptChange(person: ApiPerson) {
+        layers.changeCovered {
+            if (it.page.person.id == person.id) it.copy(page = it.page.copy(person = person)) else it
+        }
+        applyThenReload { it.updating(person) }
+    }
+
     private fun adoptMerge(survivor: ApiPerson, goneId: Long) {
+        layers.changeCovered {
+            when (it.page.person.id) {
+                goneId -> CoveredPage(PersonPhotos(survivor, it.page.kind), outdated = true)
+                survivor.id -> CoveredPage(it.page.copy(person = survivor), outdated = true)
+                else -> it
+            }
+        }
         val openId = _state.value.page?.person?.id
         val pageShowsEither = openId == survivor.id || openId == goneId
         applyThenReload { s ->
@@ -301,6 +340,9 @@ class PeopleBrowser(
             } else {
                 person
             }
+        }
+        layers.changeCovered {
+            if (it.page.person.id == personId) CoveredPage(it.page.without(mediaKeys), outdated = true) else it
         }
         val page = _state.value.page?.takeIf { it.person.id == personId }
         val firstPageWasOnItsWay = page != null && (page.loading || page.refreshing)

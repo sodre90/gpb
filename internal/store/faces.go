@@ -284,6 +284,8 @@ const peopleColumns = `p.id, p.name, p.hidden,
 	(SELECT COUNT(DISTINCT media_key) FROM faces WHERE person_id = p.id) AS photos,
 	COALESCE(p.cover_face_id, (SELECT id FROM faces WHERE person_id = p.id ORDER BY ` + bestFaceFirst + ` LIMIT 1), 0)`
 
+const namedFirstThenMostPhotos = ` ORDER BY p.name = '', photos DESC, p.id`
+
 func (s *Store) queryPeople(query string, args ...any) ([]Person, error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -304,8 +306,28 @@ func (s *Store) queryPeople(query string, args ...any) ([]Person, error) {
 
 // People lists the named first, and within each half those in the most photos first.
 func (s *Store) People(includeHidden bool) ([]Person, error) {
-	return s.queryPeople(`SELECT `+peopleColumns+` FROM people p WHERE p.hidden = 0 OR ?
-		ORDER BY p.name = '', photos DESC, p.id`, includeHidden)
+	return s.queryPeople(`SELECT `+peopleColumns+` FROM people p WHERE p.hidden = 0 OR ?`+
+		namedFirstThenMostPhotos, includeHidden)
+}
+
+// PeopleIn lists everybody not hidden who has a face in the item, each once, in the order People
+// lists them.
+func (s *Store) PeopleIn(mediaKey string) ([]Person, error) {
+	return s.queryPeople(`SELECT `+peopleColumns+` FROM people p
+		WHERE p.hidden = 0 AND p.id IN (SELECT person_id FROM faces WHERE media_key = ?)`+
+		namedFirstThenMostPhotos, mediaKey)
+}
+
+// LookedForFaces reports whether the item has been shown to a face service, under any model and
+// whether or not the picture could be read.
+func (s *Store) LookedForFaces(mediaKey string) (bool, error) {
+	var looked bool
+	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM picture_scans WHERE media_key = ? AND service = ?)`,
+		mediaKey, ScanFaces).Scan(&looked)
+	if err != nil {
+		return false, fmt.Errorf("reading whether faces were looked for: %w", err)
+	}
+	return looked, nil
 }
 
 func (s *Store) Person(id int64) (Person, error) {

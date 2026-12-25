@@ -210,12 +210,13 @@ fun PersonCover(
 }
 
 @Composable
-private fun PersonCell(
+fun PersonCell(
     person: ApiPerson,
     imageLoader: ImageLoader,
     resolveUrl: (String) -> String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showPhotoCount: Boolean = true
 ) {
     Column(
         modifier = modifier
@@ -238,12 +239,14 @@ private fun PersonCell(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Text(
-            text = if (person.hidden) "${person.photoCount} · hidden" else person.photoCount,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
-        )
+        if (showPhotoCount) {
+            Text(
+                text = if (person.hidden) "${person.photoCount} · hidden" else person.photoCount,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
     }
 }
 

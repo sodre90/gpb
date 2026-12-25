@@ -29,17 +29,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.gpb.app.GpbApp
-import dev.gpb.app.data.ApiItem
 import dev.gpb.app.data.RecognitionStatus
 import dev.gpb.app.state.AppViewModel
 import dev.gpb.app.state.MainTab
+import dev.gpb.app.state.PersonLayer
 import dev.gpb.app.state.UiState
+import dev.gpb.app.state.ViewerLayer
 
 @Composable
 fun MainScaffold(
@@ -48,23 +52,23 @@ fun MainScaffold(
     viewModel: AppViewModel
 ) {
     val context = LocalContext.current
-    var viewerItems by remember { mutableStateOf<List<ApiItem>?>(null) }
-    var viewerIndex by remember { mutableStateOf(0) }
     var vaultViewerIndex by remember { mutableStateOf<Int?>(null) }
-    var showReview by remember { mutableStateOf(false) }
 
     val localAlbums = state.localAlbums
     val vaultUnlocked = state.vaultStatus?.unlocked == true
     val recognition = state.status?.recognition ?: RecognitionStatus()
     val description by viewModel.descriptionSearch.state.collectAsStateWithLifecycle()
     val people by viewModel.people.state.collectAsStateWithLifecycle()
+    val layers by viewModel.layers.stack.collectAsStateWithLifecycle()
 
     // Kept here so that coming back from a person or a photo finds the grid where it was left.
     val photosGridState = key(state.photosKind, state.photosShown) { rememberLazyGridState() }
     val matchesGridState = key(description.phrase, description.kind) { rememberLazyGridState() }
     val albumGridState = key(state.activeAlbum?.id) { rememberLazyGridState() }
     val peopleGridState = key(people.showHidden) { rememberLazyGridState() }
-    val personGridState = key(people.page?.person?.id, people.page?.kind) { rememberLazyGridState() }
+    // Each person layer keeps its own scroll position, the same person twice over included.
+    val personScreens = rememberSaveableStateHolder()
+    ForgetClosedScreens(personScreens, openIds = layers.filterIsInstance<PersonLayer>().map { it.id })
 
     LaunchedEffect(vaultUnlocked) {
         if (!vaultUnlocked) {
@@ -107,31 +111,57 @@ fun MainScaffold(
     }
 
     // Full-screen viewers overlay the navigation bar cleanly.
-    if (viewerItems != null) {
-        ViewerScreen(
-            items = viewerItems!!,
-            initialIndex = viewerIndex,
-            localAlbums = localAlbums,
-            vaultAlbums = state.vaultAlbums,
-            vaultUnlocked = vaultUnlocked,
-            imageLoader = app.mediaLoaders.libraryLoader,
-            okHttpClient = app.apiClient.okHttpClient,
-            resolveUrl = { app.apiClient.resolveUrl(it) },
-            onClose = { viewerItems = null },
-            onDownload = { item -> runWithStoragePermission { viewModel.downloadLibraryItem(item) } },
-            onAddToLocalAlbum = { albumId, key -> viewModel.addItemsToLocalAlbum(albumId, listOf(key)) },
-            onCreateLocalAlbumAndAdd = { title, key ->
-                viewModel.createLocalAlbum(title) { created ->
-                    viewModel.addItemsToLocalAlbum(created.id, listOf(key))
-                }
-            },
-            onSendToVault = { key, mode, notes, tags, albumId ->
-                viewModel.sendLibraryItemsToVault(listOf(key), mode, notes, tags, albumId) {
-                    if (mode == "move") viewerItems = null
+    when (val top = layers.lastOrNull()) {
+        is ViewerLayer -> {
+            key(top.id) {
+                ViewerScreen(
+                    items = top.items,
+                    initialIndex = top.index,
+                    infoOpen = top.infoOpen,
+                    photoInfo = viewModel.photoInfo,
+                    localAlbums = localAlbums,
+                    vaultAlbums = state.vaultAlbums,
+                    vaultUnlocked = vaultUnlocked,
+                    imageLoader = app.mediaLoaders.libraryLoader,
+                    okHttpClient = app.apiClient.okHttpClient,
+                    resolveUrl = { app.apiClient.resolveUrl(it) },
+                    onClose = { viewModel.layers.closeViewer(top.id) },
+                    onPageShown = { viewModel.layers.showPage(top.id, it) },
+                    onInfoOpenChange = { viewModel.layers.setInfoOpen(top.id, it) },
+                    onOpenPerson = { viewModel.people.openPerson(it) },
+                    onDownload = { item -> runWithStoragePermission { viewModel.downloadLibraryItem(item) } },
+                    onAddToLocalAlbum = { albumId, key -> viewModel.addItemsToLocalAlbum(albumId, listOf(key)) },
+                    onCreateLocalAlbumAndAdd = { title, key ->
+                        viewModel.createLocalAlbum(title) { created ->
+                            viewModel.addItemsToLocalAlbum(created.id, listOf(key))
+                        }
+                    },
+                    onSendToVault = { key, mode, notes, tags, albumId ->
+                        viewModel.sendLibraryItemsToVault(listOf(key), mode, notes, tags, albumId) {
+                            if (mode == "move") viewModel.layers.closeViewer(top.id)
+                        }
+                    }
+                )
+            }
+            return
+        }
+        is PersonLayer -> {
+            people.page?.let { page ->
+                personScreens.SaveableStateProvider(top.id) {
+                    PersonScreen(
+                        state = people,
+                        page = page,
+                        people = viewModel.people,
+                        gridState = key(page.person.id, page.kind) { rememberLazyGridState() },
+                        imageLoader = app.mediaLoaders.libraryLoader,
+                        resolveUrl = { app.apiClient.resolveUrl(it) },
+                        onOpenItem = { idx -> viewModel.layers.openViewer(page.photos, idx) }
+                    )
                 }
             }
-        )
-        return
+            return
+        }
+        null -> Unit
     }
 
     if (vaultViewerIndex != null && state.vaultItems.isNotEmpty()) {
@@ -152,50 +182,31 @@ fun MainScaffold(
         return
     }
 
-    if (showReview) {
+    if (state.reviewOpen) {
         ReviewScreen(
             review = state.review,
             loading = state.reviewLoading,
             busy = state.reviewBusy,
             imageLoader = app.mediaLoaders.libraryLoader,
             resolveUrl = { app.apiClient.resolveUrl(it) },
-            onBack = { showReview = false },
+            onBack = { viewModel.closeReview() },
             onRefresh = { viewModel.refreshReview() },
             onResolve = { decision, keys -> viewModel.resolveReview(decision, keys) },
             onRemoveCopies = { viewModel.removeReviewCopies() },
             onLinkCopies = { viewModel.linkReviewCopies() },
-            onOpenItems = { items, idx ->
-                viewerItems = items
-                viewerIndex = idx
-            }
+            onOpenItems = { items, idx -> viewModel.layers.openViewer(items, idx) }
         )
         return
     }
 
     if (people.open && state.activeTab == MainTab.Photos) {
-        val page = people.page
-        if (page == null) {
-            PeopleScreen(
-                state = people,
-                people = viewModel.people,
-                gridState = peopleGridState,
-                imageLoader = app.mediaLoaders.libraryLoader,
-                resolveUrl = { app.apiClient.resolveUrl(it) }
-            )
-        } else {
-            PersonScreen(
-                state = people,
-                page = page,
-                people = viewModel.people,
-                gridState = personGridState,
-                imageLoader = app.mediaLoaders.libraryLoader,
-                resolveUrl = { app.apiClient.resolveUrl(it) },
-                onOpenItem = { idx ->
-                    viewerItems = page.photos
-                    viewerIndex = idx
-                }
-            )
-        }
+        PeopleScreen(
+            state = people,
+            people = viewModel.people,
+            gridState = peopleGridState,
+            imageLoader = app.mediaLoaders.libraryLoader,
+            resolveUrl = { app.apiClient.resolveUrl(it) }
+        )
         return
     }
 
@@ -212,10 +223,7 @@ fun MainScaffold(
             resolveUrl = { app.apiClient.resolveUrl(it) },
             onBack = { viewModel.closeAlbum() },
             onLoadMore = { viewModel.loadAlbumItems(state.activeAlbum.id, reset = false) },
-            onOpenItem = { idx ->
-                viewerItems = state.albumItems
-                viewerIndex = idx
-            },
+            onOpenItem = { idx -> viewModel.layers.openViewer(state.albumItems, idx) },
             onUploadUris = { uris -> viewModel.uploadToLocalAlbum(context, state.activeAlbum.id, uris) },
             onDownloadAll = { runWithStoragePermission { viewModel.downloadAlbumAll(state.activeAlbum) } },
             onDownloadZip = { runWithStoragePermission { viewModel.downloadAlbumZip(state.activeAlbum) } },
@@ -282,10 +290,7 @@ fun MainScaffold(
                     onKindChange = { viewModel.setPhotosKind(it) },
                     onRefresh = { viewModel.refreshPhotos(reset = true, pullToRefresh = true) },
                     onLoadMore = { viewModel.refreshPhotos(reset = false) },
-                    onOpenItem = { shown, idx ->
-                        viewerItems = shown
-                        viewerIndex = idx
-                    },
+                    onOpenItem = { shown, idx -> viewModel.layers.openViewer(shown, idx) },
                     onDownloadSelection = { selected ->
                         runWithStoragePermission { viewModel.downloadLibraryBatch(selected) }
                     },
@@ -371,10 +376,7 @@ fun MainScaffold(
                     syncStarting = state.syncStarting,
                     onRefresh = { viewModel.refreshStatus() },
                     onStartSync = { viewModel.triggerSync() },
-                    onOpenReview = {
-                        showReview = true
-                        viewModel.refreshReview()
-                    },
+                    onOpenReview = { viewModel.openReview() },
                     onOpenVault = { viewModel.selectTab(MainTab.Vault) }
                 )
 
@@ -392,5 +394,18 @@ fun MainScaffold(
                 )
             }
         }
+    }
+}
+
+/**
+ * The holder keeps what every screen it ever showed had saved, and writes all of it into the saved
+ * state of the activity. The ids are saved beside it because the layers do not outlive the process.
+ */
+@Composable
+private fun ForgetClosedScreens(screens: SaveableStateHolder, openIds: List<String>) {
+    var keptIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(openIds) {
+        (keptIds - openIds.toSet()).forEach(screens::removeState)
+        keptIds = openIds
     }
 }

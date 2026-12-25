@@ -7,6 +7,9 @@
   zoomed in.
 - **The empty strip above the app's tabs is gone.** Every screen left room for the phone's own
   navigation bar a second time.
+- **Info under a photo says who is in it, on the web and in the app.** It lists the people gpb has
+  found there, named or not and never the hidden ones, and each leads to their photos. A photo that
+  has not been looked at for people yet says so. The API has it as `/api/v1/photos/{key}/info`.
 
 ## 0.7.0 — 2026-12-24
 

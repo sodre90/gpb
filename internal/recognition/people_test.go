@@ -655,3 +655,49 @@ func TestAFaceStaysOutOfEveryoneItWasTakenOutOf(t *testing.T) {
 	}
 	memoryMatchesTheDatabase(t, s)
 }
+
+func wantPeopleIn(t *testing.T, s *Service, key string, state PeopleState, ids ...int64) {
+	t.Helper()
+	item, err := s.store.Item(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := s.PeopleIn(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := make([]int64, 0, len(found.People))
+	for _, person := range found.People {
+		listed = append(listed, person.ID)
+	}
+	if found.State != state || !slices.Equal(listed, ids) {
+		t.Errorf("%s holds %v and is %q, want %v and %q", key, listed, found.State, ids, state)
+	}
+}
+
+func TestThePeopleInAPhotoFollowTheSweepAndWhatTheOwnerDoes(t *testing.T) {
+	l := newLibrary(t)
+	s, faces := l.facesOf(t)
+	shown(l, faces, []string{"a", "b", "c"}, sightingsOf(1, 0))
+	wantPeopleIn(t, s, "a", PeopleWaiting)
+
+	sweep(s)
+	ada := l.people()[0].ID
+	wantPeopleIn(t, s, "a", PeopleDone, ada)
+
+	if err := s.RemovePhotos(ada, []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	wantPeopleIn(t, s, "a", PeopleDone)
+	wantPeopleIn(t, s, "b", PeopleDone, ada)
+
+	if err := s.DeleteFaces(false); err != nil {
+		t.Fatal(err)
+	}
+	wantPeopleIn(t, s, "b", PeopleWaiting)
+
+	if err := s.DeleteFaces(true); err != nil {
+		t.Fatal(err)
+	}
+	wantPeopleIn(t, s, "b", PeopleOff)
+}

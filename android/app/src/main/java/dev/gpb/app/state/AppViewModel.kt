@@ -75,6 +75,7 @@ data class UiState(
     val syncStarting: Boolean = false,
 
     // Review queue
+    val reviewOpen: Boolean = false,
     val review: ReviewResponse? = null,
     val reviewLoading: Boolean = false,
     val reviewBusy: Boolean = false,
@@ -149,7 +150,9 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
     val descriptionSearch = DescriptionSearch(app.apiClient, viewModelScope, ::toast, ::handleException)
-    val people = PeopleBrowser(app.apiClient, viewModelScope, ::toast, ::handleException)
+    val layers = Layers()
+    val people = PeopleBrowser(app.apiClient, viewModelScope, ::toast, ::handleException, layers)
+    val photoInfo = PhotoInfoLookup(app.apiClient, viewModelScope, ::handleException)
 
     private var vaultCountdownJob: Job? = null
     private var downloadJob: Job? = null
@@ -328,6 +331,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
         clearVaultInMemory()
         descriptionSearch.reset()
         people.reset()
+        photoInfo.forget()
         app.secureStore.clearSession()
         app.mediaLoaders.clearVaultMemoryCache()
         viewModelScope.launch { app.mediaLoaders.clearLibraryCaches() }
@@ -401,6 +405,15 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     }
 
     // --- Review queue ---
+
+    fun openReview() {
+        _state.update { it.copy(reviewOpen = true) }
+        refreshReview()
+    }
+
+    fun closeReview() {
+        _state.update { it.copy(reviewOpen = false) }
+    }
 
     fun refreshReview() {
         viewModelScope.launch {
@@ -1412,6 +1425,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     app.mediaLoaders.clearLibraryCaches()
                     refreshPhotos(reset = true)
                     descriptionSearch.forget(movedKeys)
+                    layers.forget(movedKeys)
                     people.libraryChanged()
                     _state.value.activeAlbum?.let { loadAlbumItems(it.id, reset = true) }
                 }

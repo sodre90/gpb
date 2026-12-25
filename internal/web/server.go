@@ -264,6 +264,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/sync", s.requireAPIAuth(http.HandlerFunc(s.handleAPISync)))
 	mux.Handle("GET /api/v1/photos", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotos)))
 	mux.Handle("GET /api/v1/photos/search", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotoSearch)))
+	mux.Handle("GET /api/v1/photos/{key}/info", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotoInfo)))
 	mux.Handle("GET /api/v1/people", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPeople)))
 	mux.Handle("PATCH /api/v1/people/{id}", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPersonPatch)))
 	mux.Handle("POST /api/v1/people/{id}/merge", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPersonMerge)))

@@ -23,6 +23,7 @@ type Recognition interface {
 
 	People(includeHidden bool) ([]recognition.Person, error)
 	Person(id int64) (recognition.Person, error)
+	PeopleIn(item store.MediaItem) (recognition.PhotoPeople, error)
 	Suggestions() ([]recognition.Suggestion, error)
 	UpdatePerson(id int64, change recognition.PersonChange) (recognition.Person, error)
 	Merge(into, other int64) (recognition.Person, error)

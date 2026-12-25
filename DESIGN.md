@@ -2224,6 +2224,9 @@ person's page is the same grid under a header that renames, hides, merges, and t
 while photos are being ticked it pages and has no timeline, which would take the rows nobody is
 looking at out of the page and their ticks with them. An unknown person is a 404 and never the
 whole library. The navigation leads to `/people` only while faces are on or some are stored; opened
-by its address without either, the page says how to turn them on. `/api/v1/` has the same operations for the app (§22). A search is in the address of the
+by its address without either, the page says how to turn them on. `/api/v1/` has the same operations
+for the app (§22). The viewer's Info panel and the app ask `/api/v1/photos/{key}/info` for the people
+in one photo, and the answer says beside them whether it has been looked at (`done`, `waiting` or
+`off`), so that nobody found is told apart from nobody looked for. A search is in the address of the
 page, so it can be reloaded and shared between one's own devices, and for the same reason it is in
 the browser's history and in the log of any proxy put in front of gpb.

@@ -2029,7 +2029,8 @@ iframe.vnc {
     padding: 0;
   }
 
-  dialog.viewer .viewer-vault button {
+  dialog.viewer .viewer-vault button,
+  dialog.viewer button.viewer-info-toggle {
     min-height: 44px;
     padding: var(--s-2) var(--s-3);
   }
@@ -2566,18 +2567,25 @@ dialog.viewer button:hover {
 .viewer-back { left: max(var(--s-3), env(safe-area-inset-left)); }
 .viewer-on { right: max(var(--s-3), env(safe-area-inset-right)); }
 
-.viewer-vault {
+.viewer-tools {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: var(--s-2);
   max-width: min(34rem, 100%);
+}
+
+/* The vault's button joins Info's row, and whatever it opens takes rows of its own below, so
+   that neither button moves. */
+.viewer-vault {
+  display: contents;
   text-align: center;
-  box-sizing: border-box;
 }
 
 .viewer-vault-panel,
 .viewer-vault-confirm {
+  flex-basis: 100%;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -2595,12 +2603,14 @@ dialog.viewer button:hover {
 }
 
 .viewer-vault-status {
+  flex-basis: 100%;
   margin: 0;
   color: inherit;
   overflow-wrap: anywhere;
 }
 
-dialog.viewer .viewer-vault button {
+dialog.viewer .viewer-vault button,
+dialog.viewer button.viewer-info-toggle {
   position: static;
   width: auto;
   height: auto;
@@ -2611,6 +2621,60 @@ dialog.viewer .viewer-vault button {
   white-space: normal;
 }
 
+/* The floor is one row of people, so that stepping does not move the photo while the next
+   answer is on its way. */
+.viewer-info {
+  box-sizing: border-box;
+  width: min(34rem, 100%);
+  min-height: 4rem;
+  max-height: min(14rem, 28dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.08);
+  font-size: var(--t-small);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.viewer-info p {
+  margin: var(--s-1) 0;
+}
+
+.viewer-info-description {
+  white-space: pre-line;
+}
+
+.viewer-info-people {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s-2) var(--s-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.viewer-info-person {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 44px;
+  color: inherit;
+  text-align: start;
+}
+
+dialog.viewer .viewer-info-cover {
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.14);
+}
+
 @media (max-width: 40rem) {
   dialog.viewer figure {
     padding: max(3.5rem, calc(env(safe-area-inset-top) + 3rem)) max(var(--s-2), env(safe-area-inset-right)) max(var(--s-3), env(safe-area-inset-bottom)) max(var(--s-2), env(safe-area-inset-left));
@@ -2619,11 +2683,6 @@ dialog.viewer .viewer-vault button {
   dialog.viewer figcaption {
     overflow-wrap: anywhere;
     max-width: 100%;
-  }
-
-  .viewer-vault {
-    width: 100%;
-    padding-inline: var(--s-1);
   }
 }
 

@@ -24,9 +24,13 @@
   let panX = 0;
   let panY = 0;
   let vaultBusy = false;
+  let infoOpen = false;
+  let infoAsked = 0;
 
   const furthestIn = 8;
   const dragSlop = 3;
+  // The words of personLabel in recognition.go: the API sends an unnamed person's name empty.
+  const unnamedPerson = "Someone without a name";
 
   wireGrids();
   document.addEventListener("gpb:swapped", wireGrids);
@@ -100,6 +104,7 @@
     if (index < 0) return;
     showing = index;
     const request = ++asked;
+    clearInfo();
     group.at(index).then((cell) => {
       if (request === asked && cell) present(cell, index);
     });
@@ -121,6 +126,7 @@
     updateVaultBar(held);
 
     if (!viewer.open) viewer.showModal();
+    showInfo();
   }
 
   function updateVaultBar(held) {
@@ -175,6 +181,7 @@
         currentCell.removeAttribute("data-held");
         const mark = currentCell.querySelector(".grid-mark.done");
         if (mark) mark.remove();
+        showInfo();
       }
     } catch {
       status.textContent = "Network error while talking to the vault.";
@@ -182,6 +189,103 @@
       vaultBusy = false;
       vaultButtons.forEach((btn) => { btn.disabled = false; });
     }
+  }
+
+  // Also disowns any answer still on its way, so that it cannot land under another photograph.
+  function clearInfo() {
+    infoAsked++;
+    const panel = viewer.querySelector(".viewer-info");
+    // A focused link taken out of the page would take the focus out of the dialog with it, and the
+    // arrow keys would stop stepping.
+    if (panel.contains(document.activeElement)) viewer.querySelector("[data-info-toggle]").focus();
+    panel.replaceChildren();
+  }
+
+  function showInfo() {
+    clearInfo();
+    const panel = viewer.querySelector(".viewer-info");
+    panel.hidden = !infoOpen;
+    viewer.querySelector("[data-info-toggle]").setAttribute("aria-expanded", String(infoOpen));
+    hold();
+    if (!infoOpen || !currentCell) return;
+
+    const request = infoAsked;
+    infoAbout(currentCell.dataset.key).then((lines) => {
+      if (request !== infoAsked) return;
+      panel.replaceChildren(...lines);
+      hold();
+    });
+  }
+
+  async function infoAbout(key) {
+    try {
+      const response = await fetch(`/api/v1/photos/${encodeURIComponent(key)}/info`, {
+        headers: { Accept: "application/json" },
+      });
+      if (response.status === 401) {
+        location.assign(`/login?next=${encodeURIComponent(location.pathname)}`);
+        return [];
+      }
+      if (response.status === 404) return infoLines({ people: [] });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return infoLines(await response.json());
+    } catch {
+      return [textElement("p", "small", "The information about this photo could not be loaded.")];
+    }
+  }
+
+  // A description can repeat words that are written in the picture, and a name is whatever somebody
+  // typed, so both only ever go in as text.
+  function infoLines(info) {
+    const lines = [];
+    if (typeof info.description === "string" && info.description !== "") {
+      lines.push(textElement("p", "viewer-info-description", info.description));
+    }
+    if (info.people.length > 0) lines.push(peopleList(info.people));
+    if (info.people_state === "waiting") {
+      lines.push(textElement("p", "small", "gpb has not looked for people in this photo yet."));
+    }
+    if (lines.length === 0) {
+      lines.push(textElement("p", "small", "gpb knows nothing more about this photo."));
+    }
+    return lines;
+  }
+
+  function peopleList(people) {
+    const list = document.createElement("ul");
+    list.className = "viewer-info-people";
+    list.append(...people.map(personEntry));
+    return list;
+  }
+
+  function personEntry(person) {
+    const link = document.createElement("a");
+    link.className = "viewer-info-person";
+    link.href = `/photos?person=${encodeURIComponent(person.id)}`;
+    link.append(coverOf(person), textElement("span", "viewer-info-name", person.name || unnamedPerson));
+    const entry = document.createElement("li");
+    entry.append(link);
+    return entry;
+  }
+
+  function coverOf(person) {
+    if (!person.cover_url) {
+      const placeholder = textElement("span", "viewer-info-cover", "");
+      placeholder.setAttribute("aria-hidden", "true");
+      return placeholder;
+    }
+    const cover = document.createElement("img");
+    cover.className = "viewer-info-cover";
+    cover.src = person.cover_url;
+    cover.alt = "";
+    return cover;
+  }
+
+  function textElement(tag, className, text) {
+    const element = document.createElement(tag);
+    element.className = className;
+    element.textContent = text;
+    return element;
   }
 
   function mediaFor(cell, held, key) {
@@ -280,6 +384,9 @@
       '<button type="button" class="viewer-step viewer-on" data-step="1" aria-label="Next">›</button>' +
       '<figure><div class="viewer-stage"></div><figcaption></figcaption>' +
       '<p class="viewer-counter small"></p>' +
+      '<div class="viewer-tools">' +
+      '<button type="button" class="viewer-info-toggle" data-info-toggle aria-expanded="false" ' +
+      'aria-controls="viewer-info">Info</button>' +
       '<div class="viewer-vault" hidden>' +
       '<button type="button" class="viewer-vault-toggle" data-vault-toggle>Vault</button>' +
       '<div class="viewer-vault-panel" hidden>' +
@@ -293,7 +400,8 @@
       '<button type="button" data-vault-cancel>Cancel</button>' +
       '</div>' +
       '<p class="viewer-vault-status small" role="status" hidden></p>' +
-      '</div></figure>';
+      '</div></div>' +
+      '<div class="viewer-info" id="viewer-info" aria-live="polite" hidden></div></figure>';
 
     let dragFrom = null;
     let dragged = false;
@@ -483,6 +591,11 @@
       }
       const stepper = event.target.closest("[data-step]");
       if (stepper) return step(Number(stepper.dataset.step));
+      if (event.target.closest("[data-info-toggle]")) {
+        infoOpen = !infoOpen;
+        showInfo();
+        return;
+      }
       if (event.target.closest("[data-vault-toggle]")) {
         const panel = dialog.querySelector(".viewer-vault-panel");
         const confirmBox = dialog.querySelector(".viewer-vault-confirm");
@@ -507,7 +620,7 @@
         dialog.querySelector(".viewer-vault-confirm").hidden = true;
         return;
       }
-      if (event.target.closest(".viewer-vault")) return;
+      if (event.target.closest(".viewer-vault, .viewer-info")) return;
       if (event.target === framed) return closerOrBack(event.clientX, event.clientY);
       // Anywhere that is not the photo itself closes: the backdrop and letterbox are the biggest,
       // most obvious targets on the screen and every viewer ever made has closed on them.
@@ -521,6 +634,8 @@
       dialog.querySelector(".viewer-stage").replaceChildren();
       framed = null;
       currentCell = null;
+      infoOpen = false;
+      showInfo();
       fit();
     });
 
