@@ -173,23 +173,6 @@ func (s *Service) round(ctx context.Context) {
 	}
 }
 
-// takeUpWake reports whether Wake has been called since it was last taken up, and takes with it
-// the round that was to follow: the walk the caller is about to begin is that round.
-func (s *Service) takeUpWake() bool {
-	if !s.walkAgain.Swap(false) {
-		return false
-	}
-	s.dropPendingRound()
-	return true
-}
-
-func (s *Service) dropPendingRound() {
-	select {
-	case <-s.wake:
-	default:
-	}
-}
-
 // openBatches opens one batch while the one before it is being asked about.
 func (s *Service) openBatches(ctx, running context.Context, mayScanFaces bool, left *leftBehind, batches chan<- []picture) {
 	defer close(batches)

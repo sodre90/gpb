@@ -27,18 +27,19 @@ const (
 const defaultMinFreeBytes = 8 << 30
 
 type Config struct {
-	PhotosDir string   `toml:"photos_dir"`
-	Web       Web      `toml:"web"`
-	Schedule  Schedule `toml:"schedule"`
-	Browser   Browser  `toml:"browser"`
-	Limits    Limits   `toml:"limits"`
-	Thumbs    Thumbs   `toml:"thumbs"`
-	Places    Places   `toml:"places"`
-	Search    Search   `toml:"search"`
-	Faces     Faces    `toml:"faces"`
-	Notify    Notify   `toml:"notify"`
-	MQTT      MQTT     `toml:"mqtt"`
-	Vault     Vault    `toml:"vault"`
+	PhotosDir    string       `toml:"photos_dir"`
+	Web          Web          `toml:"web"`
+	Schedule     Schedule     `toml:"schedule"`
+	Browser      Browser      `toml:"browser"`
+	Limits       Limits       `toml:"limits"`
+	Thumbs       Thumbs       `toml:"thumbs"`
+	Places       Places       `toml:"places"`
+	Search       Search       `toml:"search"`
+	Faces        Faces        `toml:"faces"`
+	Descriptions Descriptions `toml:"descriptions"`
+	Notify       Notify       `toml:"notify"`
+	MQTT         MQTT         `toml:"mqtt"`
+	Vault        Vault        `toml:"vault"`
 
 	dataDir string
 }
@@ -360,6 +361,8 @@ func Defaults() Config {
 		},
 		Search: Search{Model: "embeddinggemma-2"},
 		Faces:  Faces{Model: "buffalo_l"},
+		Descriptions: Descriptions{Model: "mistral-5-nano", Language: "English",
+			From: "23:00", Until: "07:00", Wake: true},
 		MQTT: MQTT{
 			// No default broker: a guess would either fail to connect or, worse, connect to
 			// somebody else's. The prefixes are the conventional ones, and homeassistant is
@@ -434,6 +437,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Faces.validate(); err != nil {
+		return err
+	}
+	if err := c.Descriptions.validate(); err != nil {
 		return err
 	}
 	if err := c.Web.TLS.Validate(); err != nil {

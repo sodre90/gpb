@@ -558,6 +558,7 @@ func TestAnotherSiteCannotChangeAnybody(t *testing.T) {
 		"/people/keep-apart":                        {"a": {number(ada)}, "b": {number(bea)}},
 		"/settings/faces/delete":                    {"confirm": {"1"}},
 		"/settings/faces/start":                     {},
+		"/settings/descriptions/delete":             {"confirm": {"1"}},
 	} {
 		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")

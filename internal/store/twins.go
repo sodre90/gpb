@@ -73,7 +73,7 @@ func (s *Store) WrittenOffTwins() ([]Twin, error) {
 }
 
 // Forget removes an item's row, the album memberships and selection that point at it, and
-// everything search and faces stored about it, as one. It is the only way a row leaves
+// everything search, faces and descriptions stored about it, as one. It is the only way a row leaves
 // media_items. The duplicates command calls it for a photograph still recorded under the key of
 // the copy that stays, and the vault for one it holds the sealed copy of.
 func (s *Store) Forget(mediaKey string) error {
@@ -115,7 +115,8 @@ func eraseRecognition(tx *sql.Tx, mediaKey string) error {
 	for _, step := range []string{
 		`UPDATE recognition_state SET erasures = erasures + 1
 			WHERE EXISTS (SELECT 1 FROM picture_scans WHERE media_key = :key)
-			   OR EXISTS (SELECT 1 FROM faces WHERE media_key = :key)`,
+			   OR EXISTS (SELECT 1 FROM faces WHERE media_key = :key)
+			   OR EXISTS (SELECT 1 FROM picture_descriptions WHERE media_key = :key)`,
 		`UPDATE people SET cover = NULL, cover_face_id = NULL
 			WHERE cover_face_id IN (SELECT id FROM faces WHERE media_key = :key)`,
 		`DELETE FROM people
@@ -124,6 +125,7 @@ func eraseRecognition(tx *sql.Tx, mediaKey string) error {
 		`DELETE FROM faces WHERE media_key = :key`,
 		`DELETE FROM picture_vectors WHERE media_key = :key`,
 		`DELETE FROM picture_scans WHERE media_key = :key`,
+		`DELETE FROM picture_descriptions WHERE media_key = :key`,
 	} {
 		if _, err := tx.Exec(step, sql.Named("key", mediaKey)); err != nil {
 			return err

@@ -59,7 +59,7 @@ func TestThePhotoInfoAnswerExactly(t *testing.T) {
 
 	recorder := w.api(http.MethodGet, infoPath("one"), nil)
 
-	want := `{"people":[{"id":1,"name":"Ada","photos":1,"hidden":false,"cover_url":"/people/1/cover?v=1"}],"people_state":"done"}`
+	want := `{"description_state":"off","people":[{"id":1,"name":"Ada","photos":1,"hidden":false,"cover_url":"/people/1/cover?v=1"}],"people_state":"done"}`
 	if got := strings.TrimSpace(recorder.Body.String()); recorder.Code != http.StatusOK || got != want {
 		t.Errorf("returned %d\n%s\nwant\n%s", recorder.Code, got, want)
 	}
@@ -83,7 +83,7 @@ func TestThePhotoInfoListsThePeopleInItAsThePeoplePageOrdersThem(t *testing.T) {
 
 	answer := w.apiObject(http.MethodGet, infoPath("one"), nil)
 
-	wantFields(t, "the answer", answer, "people", "people_state")
+	wantFields(t, "the answer", answer, "description_state", "people", "people_state")
 	want := []int64{ada, zoe, bea, unnamedOften, unnamedOnce}
 	if got := peopleIDs(answer); !slices.Equal(got, want) {
 		t.Errorf("the people in one are %v, want %v: named first, then most photos, then id", got, want)

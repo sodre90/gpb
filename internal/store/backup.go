@@ -27,8 +27,8 @@ func (s *Store) BackupTo(path string) error {
 	return s.settleErasures(erasures)
 }
 
-// FreshCopyOwed reports whether search or face data has been erased that the last copy of the
-// database may still hold.
+// FreshCopyOwed reports whether search, face or description data has been erased that the last
+// copy of the database may still hold.
 func (s *Store) FreshCopyOwed() (bool, error) {
 	var owed bool
 	if err := s.db.QueryRow(`SELECT erasures > erasures_copied FROM recognition_state`).Scan(&owed); err != nil {

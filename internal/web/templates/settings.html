@@ -8,6 +8,15 @@
 {{end}}
 {{end}}
 
+{{define "description-standing"}}
+{{if .Status.On}}
+  {{with .Status.Problem}}<p class="state bad">{{.}}</p>{{end}}
+  <p class="small muted">{{count .Described}} of {{count .Status.Library}} backed-up files described{{if .Status.Unreadable}};
+    {{count .Status.Unreadable}} more could not be described{{end}}.</p>
+  {{with .Doing}}<p class="small muted">{{.}}</p>{{end}}
+{{end}}
+{{end}}
+
 {{define "content"}}
 {{with .Data}}
 <form method="post" action="/settings" class="settings-form">
@@ -174,9 +183,9 @@
 </section>
 
 <section class="card" id="recognition">
-  <h2>Photo search and faces</h2>
+  <h2>Photo search, faces and descriptions</h2>
   <p class="muted">
-    Both are off until they are given an address. gpb then sends a reduced copy of each backed-up
+    Each of the three is off until it is given an address. gpb then sends a reduced copy of each backed-up
     picture — one still of a video — to the addresses given here and nowhere else, and sends what you
     type into What on the Photos page to the search service.
   </p>
@@ -243,6 +252,68 @@
     <p><button type="submit" form="delete-faces">Delete all face data</button></p>
   </details>
   {{end}}
+
+  <h3>Descriptions</h3>
+  <p class="small muted">
+    A chat model writes two or three sentences about each backed-up picture, which Info shows under
+    the photo. A machine writes them and they can be wrong; searching does not read them.
+  </p>
+  <p>
+    <label for="descriptions_url">Description service</label>
+    <input type="text" id="descriptions_url" name="descriptions_url" value="{{.DescriptionsURL}}" size="30"
+           placeholder="http://gpb-descriptions:8000">
+    <span class="small muted">a server that speaks the OpenAI chat completions API with a model that
+       can see pictures; empty leaves descriptions off. A new address forgets the key, unless you type
+       one with it</span>
+  </p>
+  <p>
+    <label for="descriptions_model">Description model</label>
+    <input type="text" id="descriptions_model" name="descriptions_model" value="{{.DescriptionsModel}}" size="24">
+    <span class="small muted">another model means describing the whole library again; the old text
+       stays until the new one is there</span>
+  </p>
+  <p>
+    <label for="descriptions_api_key">Description key</label>
+    <input type="password" id="descriptions_api_key" name="descriptions_api_key" size="20" autocomplete="new-password">
+    {{if .DescriptionsHasKey}}
+      <span class="small muted">one is set; leave this empty to keep it</span>
+      <label class="small"><input type="checkbox" name="descriptions_api_key_clear" value="1"> forget it</label>
+    {{else}}
+      <span class="small muted">none set; only for a server that asks for one</span>
+    {{end}}
+  </p>
+  <p>
+    <label for="descriptions_language">Language</label>
+    <input type="text" id="descriptions_language" name="descriptions_language" value="{{.DescriptionsLanguage}}" size="24">
+    <span class="small muted">such as English, or English and German; another language means
+       describing the whole library again, and the old text stays until the new one is there</span>
+  </p>
+  <p>
+    <label for="descriptions_from">Write from</label>
+    <input type="text" id="descriptions_from" name="descriptions_from" value="{{.DescriptionsFrom}}" size="6">
+  </p>
+  <p>
+    <label for="descriptions_until">Write until</label>
+    <input type="text" id="descriptions_until" name="descriptions_until" value="{{.DescriptionsUntil}}" size="6">
+    <span class="small muted">local time, HH:MM; both empty means at any time</span>
+  </p>
+  <p>
+    <label><input type="checkbox" name="descriptions_wake" value="1" {{if .DescriptionsWake}}checked{{end}}>
+      Wake the server if it sleeps</label>
+    <span class="small muted">unticked, gpb waits until something else has woken it</span>
+  </p>
+  {{if .Recognition.Descriptions.Unreadable}}<p class="state bad">How the descriptions are doing cannot be read just now.</p>
+  {{else if not .Recognition.AwaitingRestart}}{{template "description-standing" .Recognition.Descriptions}}{{end}}
+  {{if .Recognition.Descriptions.OffersDeletion}}
+  <details class="people-delete">
+    <summary>Delete all descriptions</summary>
+    <p class="small muted">Every description is erased, and the weekly copy of the database is made
+      again without them. Your photos are not touched. While the description service has an address
+      gpb writes them again, so empty the address and restart first to keep them away.</p>
+    <p><label><input type="checkbox" name="confirm" value="1" required form="delete-descriptions"> Yes, delete every description</label></p>
+    <p><button type="submit" form="delete-descriptions">Delete all descriptions</button></p>
+  </details>
+  {{end}}
 </section>
 
 <section class="card">
@@ -258,8 +329,8 @@
   <button type="submit" class="primary">Save</button>
   <p class="small muted">The backup time is read fresh before every check and the broker is
      dialled again as soon as you save, so both take effect here and now. The keepalive
-     interval, the limits, the thumbnail cache, the hook command and the settings for photo search
-     and faces are read when the daemon starts, so those wait for a restart, which is a button at
+     interval, the limits, the thumbnail cache, the hook command and the settings for photo search,
+     faces and descriptions are read when the daemon starts, so those wait for a restart, which is a button at
      the foot of this page — as does encryption, which is the one to remember: afterwards this page answers on a different scheme
      from the one you are reading it over.</p>
 </div>
@@ -269,12 +340,13 @@
 <form id="redial-broker" method="post" action="/settings/broker"></form>
 <form id="delete-faces" method="post" action="/settings/faces/delete"></form>
 <form id="start-faces" method="post" action="/settings/faces/start"></form>
+<form id="delete-descriptions" method="post" action="/settings/descriptions/delete"></form>
 
 <section class="card">
   <h2>Restart</h2>
   {{if .CanRestart}}
-    <p class="muted">gpb reads its schedule, its limits, its search and face services and its
-       encryption setting once, when it starts. This is how a saved change of any of those takes
+    <p class="muted">gpb reads its schedule, its limits, its search, face and description services and
+       its encryption setting once, when it starts. This is how a saved change of any of those takes
        effect.</p>
     {{with .Activity}}
       <p class="state bad">A backup is running — {{.}}. Restarting stops it where it is; the next

@@ -252,10 +252,20 @@ systemctl --user start gpb-faces gpb-search
 systemctl --user restart gpb
 ```
 
-Then in Settings → *Photo search and faces* give `http://gpb-faces:3003` as the face service and
-`http://gpb-search:<its port>` as the search service, save, and restart gpb with the button at the
-foot of the page. The card says whether each service answers, what is wrong when one does not, and
-how far through the library gpb has got.
+Then in Settings → *Photo search, faces and descriptions* give `http://gpb-faces:3003` as the face
+service and `http://gpb-search:<its port>` as the search service, save, and restart gpb with the
+button at the foot of the page. The card says whether each service answers, what is wrong when one
+does not, and how far through the library gpb has got.
+
+**Descriptions** of the photos want a third server, one that speaks the OpenAI chat completions API
+and serves a model that can see pictures (`mistral-5-nano` unless you name another). It may well be
+one you already run, on this machine or another, so no unit is given for it here; if it is a
+container on this machine, put it on `gpb.network` like the others. gpb asks it at
+`<address>/v1/chat/completions` with your key as a bearer token, and looks at `<address>/health` to
+see, where the server says, whether the model is loaded. Give the address in the same card, under
+*Descriptions*, save and restart. Over plain HTTP the pictures and the key cross the network in the
+clear. gpb asks only from 23:00 to 07:00 unless you change that, by the clock of the zone in the
+unit's `TZ` line, which says UTC until you edit it.
 
 ## Day to day
 

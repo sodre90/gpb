@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Every photo can be given a description.** With a chat server whose model can see pictures, gpb
+  writes two or three sentences about each backed-up photo, and Info shows them, on the web and in
+  the app. It is off until you give it an address, on the settings page or under `[descriptions]` in
+  `config.toml`, and reduced copies of your pictures go to that address and nowhere else. By default
+  it writes at night, from 23:00 to 07:00. Where the server says which of its models are loaded, gpb
+  looks at its `/health` before each request and never asks for a model that is not loaded while the
+  server is awake. On the machine it was measured on a picture took about 0.2 s with four at once,
+  which makes 100,000 pictures between five and six hours, and longer with many HEICs and videos,
+  whose pictures come from Google at one a second: the first pass can take more than one night, and
+  after it there is only what is new. The descriptions are machine-written, can be wrong, and are not used by
+  the search. Moving a photo to the vault erases its description, and Settings can delete them all.
+  `/api/v1/photos/{key}/info` carries the text as `description`, beside a `description_state`.
 - **The Android app goes to the next photo when you swipe.** An open photo took every drag for
   itself, zoomed in or not, in the library and in the vault alike. Now it does so only while it is
   zoomed in.

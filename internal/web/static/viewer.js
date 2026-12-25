@@ -240,6 +240,8 @@
     const lines = [];
     if (typeof info.description === "string" && info.description !== "") {
       lines.push(textElement("p", "viewer-info-description", info.description));
+    } else if (info.description_state === "waiting") {
+      lines.push(textElement("p", "small", "gpb has not described this photo yet."));
     }
     if (info.people.length > 0) lines.push(peopleList(info.people));
     if (info.people_state === "waiting") {

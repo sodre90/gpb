@@ -47,29 +47,39 @@ const awaitsScan = `(? != '' AND NOT EXISTS (
 // first, after the position given. It returns the position to ask from next, and the undated
 // pictures come last, as they do in the grid.
 func (s *Store) WaitingForScan(wanted ScanWanted, after ScanPosition, limit int) ([]ScanItem, ScanPosition, error) {
-	var waiting []ScanItem
+	return walkNewestFirst(after, limit,
+		func(from ScanPosition, limit int, where condition) ([]ScanItem, ScanPosition, error) {
+			return s.waitingWhere(wanted, from, limit, where)
+		})
+}
+
+// walkNewestFirst gathers the next page of a walk through the pictures: the dated newest first, and
+// then the undated. pageWhere returns what meets the condition and how far that reaches.
+func walkNewestFirst[T any](after ScanPosition, limit int,
+	pageWhere func(from ScanPosition, limit int, where condition) ([]T, ScanPosition, error)) ([]T, ScanPosition, error) {
+	var found []T
 	position := after
 	// The dated and the undated are two queries because SQLite walks the capture-date index for a
 	// plain range and reads the whole of it for the same conditions joined by OR.
 	if !position.undated {
-		dated, next, err := s.waitingWhere(wanted, position, limit, position.datedCondition())
+		dated, next, err := pageWhere(position, limit, position.datedCondition())
 		if err != nil {
 			return nil, after, err
 		}
-		waiting, position = dated, next
-		if len(waiting) == limit {
-			return waiting, position, nil
+		found, position = dated, next
+		if len(found) == limit {
+			return found, position, nil
 		}
 		position = ScanPosition{undated: true}
 	}
-	undated, next, err := s.waitingWhere(wanted, position, limit-len(waiting), position.undatedCondition())
+	undated, next, err := pageWhere(position, limit-len(found), position.undatedCondition())
 	if err != nil {
 		return nil, after, err
 	}
 	if len(undated) > 0 {
 		position = next
 	}
-	return append(waiting, undated...), position, nil
+	return append(found, undated...), position, nil
 }
 
 type condition struct {

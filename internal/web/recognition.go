@@ -42,6 +42,21 @@ func recognitionOrBothOff(deps Deps) Recognition {
 	return recognition.New(recognition.Options{Store: deps.Store})
 }
 
+// Describer is the writer of descriptions as the pages and the API have it. The daemon hands in a
+// *recognition.Describer, which is there also with no address to send anything to.
+type Describer interface {
+	Of(item store.MediaItem) (recognition.Description, error)
+	Status() (recognition.DescriberStatus, error)
+	DeleteAll() error
+}
+
+func describerOrOff(deps Deps) Describer {
+	if deps.Describer != nil {
+		return deps.Describer
+	}
+	return recognition.NewDescriber(recognition.DescriberOptions{Store: deps.Store})
+}
+
 // personID reads an id from an address or a form. Whatever is not a positive number is nobody's.
 func personID(text string) (int64, error) {
 	id, err := strconv.ParseInt(text, 10, 64)

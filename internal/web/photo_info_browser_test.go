@@ -34,7 +34,8 @@ const (
 	// The browser tells a dialog it was closed only with its next frame, and the viewer tidies up then.
 	viewerPutAway = `!document.querySelector('dialog.viewer[open]') && !document.querySelector('.viewer-stage').firstChild`
 
-	notLookedYet = "gpb has not looked for people in this photo yet."
+	notLookedYet    = "gpb has not looked for people in this photo yet."
+	notDescribedYet = "gpb has not described this photo yet."
 )
 
 // browseViewer is a desktop window on the Photos page, served by the handler given so that a test
@@ -289,6 +290,45 @@ func TestTheViewerInfoPanelShowsAnyAnswerAsText(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("an answer of 401 did not lead to the login page")
 	}
+}
+
+func TestTheViewerInfoPanelShowsTheDescriptionOrSaysThereIsNoneYet(t *testing.T) {
+	const markup = `A sign reading <img src=x onerror=alert(1)> <b>in bold</b>`
+	w := newRecognitionWorld(t, describing)
+	w.backUp("waiting", "described", "vain")
+	w.personIn("Ada", map[int]int8{adasLook: 127}, "waiting")
+	w.lookedAt("described", faceModelInTests, true)
+	w.lookedAt("vain", faceModelInTests, true)
+	w.described("described", markup)
+	w.failedToDescribe("vain")
+	browser, site := browseViewer(t, w, w.handler)
+	var alerted atomic.Bool
+	chromedp.ListenTarget(browser, func(event any) {
+		if _, opened := event.(*page.EventJavascriptDialogOpening); opened {
+			alerted.Store(true)
+			go chromedp.Run(browser, page.HandleJavaScriptDialog(true))
+		}
+	})
+
+	openPhoto(t, browser, site, "waiting")
+	clickOn(t, browser, "[data-info-toggle]")
+	waitForNames(t, browser, "Ada")
+	if !evaluate[bool](t, browser, `(() => {
+		const first = document.querySelector('.viewer-info').firstElementChild;
+		return first.textContent === `+strconv.Quote(notDescribedYet)+` &&
+			first.nextElementSibling.className === 'viewer-info-people';
+	})()`) {
+		t.Errorf("the panel says %q, want the waiting sentence above the people", evaluate[string](t, browser, panelText))
+	}
+
+	press(t, browser, kb.ArrowRight)
+	waitForPanelSaying(t, browser, markup)
+	if evaluate[bool](t, browser, `!!document.querySelector('.viewer-info img, .viewer-info b')`) || alerted.Load() {
+		t.Error("the description was not shown as text")
+	}
+
+	press(t, browser, kb.ArrowRight)
+	waitForPanelSaying(t, browser, "gpb knows nothing more about this photo.")
 }
 
 func TestTheViewerInfoPanelFitsAPhone(t *testing.T) {

@@ -113,14 +113,24 @@ func (s *Server) handleAPIPhotoInfo(w http.ResponseWriter, r *http.Request) {
 		writeAPIFailure(w, err)
 		return
 	}
+	described, err := s.describer.Of(held[0])
+	if err != nil {
+		writeAPIFailure(w, err)
+		return
+	}
 	people := make([]apiPerson, 0, len(found.People))
 	for _, person := range found.People {
 		people = append(people, apiPersonFor(person))
 	}
-	writeVaultJSON(w, http.StatusOK, map[string]any{
-		"people":       people,
-		"people_state": found.State,
-	})
+	answer := map[string]any{
+		"people":            people,
+		"people_state":      found.State,
+		"description_state": described.State,
+	}
+	if described.Text != "" {
+		answer["description"] = described.Text
+	}
+	writeVaultJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) handleAPIPeople(w http.ResponseWriter, r *http.Request) {

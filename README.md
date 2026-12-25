@@ -85,8 +85,9 @@ search by place at all.
 
 ## Search by description, and People
 
-Each of these needs a service of its own beside gpb. Both are off until gpb is given an address,
-under Settings → *Photo search and faces* or in `config.toml`, and each works without the other.
+Each of these, and the descriptions further down, needs a service of its own beside gpb. Each is off
+until gpb is given an address, under Settings → *Photo search, faces and descriptions* or in
+`config.toml`, and each works without the others.
 The deploy guides say how to run them, under
 [Quadlet](deploy/quadlet.md#9-search-by-description-and-faces-optionally) and under
 [Compose](deploy/compose.md#7-search-by-description-and-faces-optionally).
@@ -107,6 +108,17 @@ to. The grouping is a guess and it will get some wrong. **Delete all face data**
 every face, person and name at once. While you look at one photo, **Info** lists the people in it,
 each leading to their photos.
 
+**Descriptions.** With a chat server that speaks the OpenAI chat completions API and has a model
+that can see pictures, gpb writes two or three sentences about each backed-up photo, and **Info**
+shows them, on the web and in the app. A machine writes them and they can be wrong. They are not
+what **What** searches: that looks at the pictures themselves and never reads them. gpb writes from
+23:00 to 07:00 unless you say otherwise, in English unless you name another language. Every request
+to such a server keeps its graphics cards awake and can push a model out of them, so where the
+server's `/health` says which models are loaded, gpb looks there before each request and never asks
+for one that is not loaded while the server is awake, and a server that sleeps is woken only if you
+let it. **Delete all descriptions** in Settings erases them, and while the address is set they are
+written again.
+
 gpb works through the backup in the background, newest first, and the pages say how far it has got;
 the first pass over a large library takes many hours. Only what is on disk is looked at. For what it
 cannot decode itself, a HEIC or a video, it asks Google for a picture, at most one a second and
@@ -117,8 +129,8 @@ nowhere else, and what you type into What goes to the search service. Names and 
 services say stay in gpb's own database on your disk, and none of it goes to Google. Nothing in the
 vault is looked at, and moving a photo there erases what was stored about it, including a person who
 had no other photo. The face service asks for no password, so put it on a network only gpb is on,
-and its usual models are licensed for non-commercial use only. gpb ships neither service and no
-model.
+and its usual models are licensed for non-commercial use only. gpb ships none of these services and
+no model.
 
 ## Watching it work
 
@@ -311,8 +323,8 @@ browser timeouts, the limits, the thumbnail cache and the notify hook are read w
 read but is hardly yours to set: `container`, which Podman sets itself and the compose file sets for
 Docker, and which is how the settings page knows a Restart would be followed by a start.
 
-The two services of [search and People](#search-by-description-and-people) are read when the daemon
-starts too:
+The services of [search, People and descriptions](#search-by-description-and-people) are read when
+the daemon starts too:
 
 ```toml
 [search]
@@ -323,6 +335,15 @@ api_key = ""                  # only for a server that asks for one
 [faces]
 url   = ""                    # e.g. "http://gpb-faces:3003"; empty = off
 model = "buffalo_l"
+
+[descriptions]
+url      = ""                 # e.g. "http://gpb-descriptions:8000"; empty = off
+model    = "mistral-5-nano"
+api_key  = ""                 # only for a server that asks for one
+language = "English"
+from     = "23:00"            # local time; from and until both empty = at any time
+until    = "07:00"
+wake     = true               # may wake a server that sleeps
 ```
 
 See [DESIGN.md §12](DESIGN.md) for the annotated file.
@@ -356,8 +377,8 @@ internal/syncer/         the backup run itself — listing, download, resume, re
 internal/engine/         assembling a run: warm the profile, harvest the session, wire the syncer
 internal/links/          <photos>/albums/, the symlink view of the pool
 internal/thumbs/         thumbnail fetch and disk cache
-internal/pictures/       a backed-up item as an upright picture, for search and faces
-internal/recognition/    photo search and faces: the two services, the sweep, the grouping
+internal/pictures/       a backed-up item as an upright picture, for search, faces and descriptions
+internal/recognition/    search, faces and descriptions: the services, the sweep, the grouping
 internal/vault/          post-quantum encrypted vault (HPKE MLKEM1024-P384, Argon2id, AEAD)
 internal/web/            every page, its templates and its stylesheet
 internal/homeassistant/  the MQTT bridge and its discovery messages

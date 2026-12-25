@@ -15,7 +15,10 @@ import (
 // passes its test, before it is taken to be down all the same.
 const failuresInARow = 20
 
-var errKeepsFailing = errors.New("it fails one picture after another")
+var (
+	errKeepsFailing = errors.New("it fails one picture after another")
+	errStaysBusy    = errors.New("it stays busy")
+)
 
 // health is how one service has been answering. Only a round's test of it or a retry finds it well
 // again; the test made after a picture has failed can only find it down.
@@ -56,13 +59,19 @@ func (h *health) up() {
 
 // down records that the service is not to be asked for a while, and says so in the log once.
 func (h *health) down(cause error, now time.Time, rest time.Duration) {
+	problem := h.whatIsWrong(cause) + " gpb will try again in a few minutes."
+	h.complain(problem, problem, now.Add(rest))
+}
+
+// complain records what is wrong and until when nothing is to be asked, and logs it unless
+// something was wrong already.
+func (h *health) complain(problem, logged string, retryAt time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	sentence := h.sentence(cause)
 	if h.problem == "" {
-		log.Printf("recognition: %s", sentence)
+		log.Printf("recognition: %s", logged)
 	}
-	h.answered, h.problem, h.retryAt, h.failed = false, sentence, now.Add(rest), 0
+	h.answered, h.problem, h.retryAt, h.failed = false, problem, retryAt, 0
 }
 
 // failedAPicture counts a picture that the service failed for no clear reason although it passes
@@ -83,17 +92,19 @@ func (h *health) countFailuresFromNothing() {
 	h.failed = 0
 }
 
-func (h *health) sentence(cause error) string {
+func (h *health) whatIsWrong(cause error) string {
 	var answered *serviceError
 	switch {
 	case errors.Is(cause, errKeepsFailing):
-		return fmt.Sprintf("The %s service answers the test picture but has failed %d pictures in a row. gpb will try again in a few minutes.", h.service, failuresInARow)
+		return fmt.Sprintf("The %s service answers the test picture but has failed %d pictures in a row.", h.service, failuresInARow)
+	case errors.Is(cause, errStaysBusy):
+		return fmt.Sprintf("The %s service has stayed busy.", h.service)
 	case errors.As(cause, &answered):
-		return fmt.Sprintf("The %s service refused to work: %v. Check its address, key and model; gpb will try again in a few minutes.", h.service, cause)
+		return fmt.Sprintf("The %s service refused to work: %v. Check its address, key and model.", h.service, cause)
 	case errors.Is(cause, errBadAnswer):
-		return fmt.Sprintf("The %s service cannot be used: %v. Check its address and model; gpb will try again in a few minutes.", h.service, cause)
+		return fmt.Sprintf("The %s service cannot be used: %v. Check its address and model.", h.service, cause)
 	default:
-		return fmt.Sprintf("The %s service did not answer: %v. gpb will try again in a few minutes.", h.service, cause)
+		return fmt.Sprintf("The %s service did not answer: %v.", h.service, cause)
 	}
 }
 
@@ -137,27 +148,42 @@ type counted struct {
 	otherModel    bool
 }
 
-type countCache struct {
+type countCache[T any] struct {
 	keptFor time.Duration
 
 	mu    sync.Mutex
 	at    time.Time
-	value counted
+	value T
 }
 
-func (c *countCache) forget() {
+func (c *countCache[T]) forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.at = time.Time{}
 }
 
-func (s *Service) currentCounts() (counted, error) {
-	s.counts.mu.Lock()
-	defer s.counts.mu.Unlock()
+// read is what was counted a moment ago, or else what count says now.
+func (c *countCache[T]) read(now time.Time, count func() (T, error)) (T, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	if !s.counts.at.IsZero() && s.now().Sub(s.counts.at) < s.counts.keptFor {
-		return s.counts.value, nil
+	if !c.at.IsZero() && now.Sub(c.at) < c.keptFor {
+		return c.value, nil
 	}
+	value, err := count()
+	if err != nil {
+		var none T
+		return none, err
+	}
+	c.value, c.at = value, now
+	return value, nil
+}
+
+func (s *Service) currentCounts() (counted, error) {
+	return s.counts.read(s.now(), s.count)
+}
+
+func (s *Service) count() (counted, error) {
 	var value counted
 	var err error
 	if s.search != nil {
@@ -179,7 +205,6 @@ func (s *Service) currentCounts() (counted, error) {
 			return counted{}, err
 		}
 	}
-	s.counts.value, s.counts.at = value, s.now()
 	return value, nil
 }
 

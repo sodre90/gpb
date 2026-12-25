@@ -10,7 +10,8 @@ import (
 	"gpb/internal/recognition"
 )
 
-// recognitionStanding is what the settings page says about search and faces below their addresses.
+// recognitionStanding is what the settings page says about search, faces and descriptions below their
+// addresses.
 type recognitionStanding struct {
 	// AwaitingRestart is a file that no longer says what this process was started with, whose
 	// standing would be that of the old addresses.
@@ -19,11 +20,14 @@ type recognitionStanding struct {
 	Search          recognition.ServiceStatus
 	Faces           recognition.FacesStatus
 	OffersDeletion  bool
+	Descriptions    descriptionStanding
 }
 
 func (s *Server) recognitionStanding(onDisk config.Config) recognitionStanding {
 	standing := recognitionStanding{
-		AwaitingRestart: onDisk.Search != s.cfg.Search || onDisk.Faces != s.cfg.Faces,
+		AwaitingRestart: onDisk.Search != s.cfg.Search || onDisk.Faces != s.cfg.Faces ||
+			onDisk.Descriptions != s.cfg.Descriptions,
+		Descriptions: s.descriptionStanding(),
 	}
 	status, err := s.recognition.Status()
 	if err != nil {

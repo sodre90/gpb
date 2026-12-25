@@ -19,6 +19,16 @@ func recognitionForm(w *recognitionWorld) url.Values {
 	form.Set("search_api_key", "")
 	form.Set("faces_url", shownAddress(w.server.cfg.Faces.URL))
 	form.Set("faces_model", w.server.cfg.Faces.Model)
+	descriptions := w.server.cfg.Descriptions
+	form.Set("descriptions_url", shownAddress(descriptions.URL))
+	form.Set("descriptions_model", descriptions.Model)
+	form.Set("descriptions_api_key", "")
+	form.Set("descriptions_language", descriptions.Language)
+	form.Set("descriptions_from", descriptions.From)
+	form.Set("descriptions_until", descriptions.Until)
+	if descriptions.Wake {
+		form.Set("descriptions_wake", "1")
+	}
 	return form
 }
 
@@ -145,13 +155,14 @@ func TestTheSettingsPageSaysHowEachServiceIsDoing(t *testing.T) {
 
 	body := sentences(w.page("/settings"))
 
-	wantAll(t, body, "Photo search and faces", "3 of 4 backed-up files looked at",
+	wantAll(t, body, "Photo search, faces and descriptions", "3 of 4 backed-up files looked at",
 		"0 of 4 backed-up files looked at", "nowhere else", "non-commercial use only", "asks for no password")
 
 	off := newRecognitionWorld(t, bothOff)
 	quiet := sentences(off.page("/settings"))
-	wantAll(t, quiet, "Photo search and faces", `id="search_url" name="search_url" value=""`)
-	wantNone(t, quiet, "backed-up files looked at", "Delete all face data", "Start again")
+	wantAll(t, quiet, "Photo search, faces and descriptions", `id="search_url" name="search_url" value=""`)
+	wantNone(t, quiet, "backed-up files looked at", "Delete all face data", "Start again",
+		"backed-up files described", "Delete all descriptions")
 }
 
 func TestFaceDataNotYetAnybodysCanStillBeDeleted(t *testing.T) {

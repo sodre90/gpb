@@ -223,6 +223,7 @@ func TestForgettingAPhotoTakesItsFacesCoverAndAnyoneLeftWithNone(t *testing.T) {
 	if _, err := s.SaveSearchScans("id", []PictureScan{{MediaKey: "vaulted", Readable: true, Vector: []byte{1}}}, noon); err != nil {
 		t.Fatal(err)
 	}
+	saveDescription(t, s, "vaulted", "model", "A beach.", noon)
 	var told []string
 	s.OnForget(func(key string) {
 		if count, err := s.FaceCount(); err != nil || count != 1 {
@@ -241,7 +242,7 @@ func TestForgettingAPhotoTakesItsFacesCoverAndAnyoneLeftWithNone(t *testing.T) {
 	if _, _, has, err := s.Cover(both); err != nil || has {
 		t.Errorf("the cover cut from the forgotten photo is still there: %v %v", has, err)
 	}
-	for _, table := range []string{"picture_vectors", "picture_scans", "faces"} {
+	for _, table := range []string{"picture_vectors", "picture_scans", "faces", "picture_descriptions"} {
 		var left int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE media_key = 'vaulted'`).Scan(&left); err != nil || left != 0 {
 			t.Errorf("%s still holds %d rows of the forgotten photo (%v)", table, left, err)
@@ -262,7 +263,21 @@ func TestForgettingAPhotoNothingLookedAtOwesNoCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if owed, _ := s.FreshCopyOwed(); owed {
-		t.Error("a copy is owed although nothing of search or faces was erased")
+		t.Error("a copy is owed although nothing of search, faces or descriptions was erased")
+	}
+}
+
+func TestForgettingAPhotoThatOnlyHadADescriptionOwesACopy(t *testing.T) {
+	s := openTestStore(t)
+	seedBackedUp(t, s, "described", noon, "")
+	saveDescription(t, s, "described", "model", "A beach.", noon)
+
+	if err := s.Forget("described"); err != nil {
+		t.Fatal(err)
+	}
+
+	if owed, _ := s.FreshCopyOwed(); !owed {
+		t.Error("the database copy still holds the description and is not owed a fresh one")
 	}
 }
 

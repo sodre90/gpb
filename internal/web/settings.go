@@ -66,7 +66,16 @@ type settingsView struct {
 	SearchHasKey bool
 	FacesURL     string
 	FacesModel   string
-	Recognition  recognitionStanding
+
+	DescriptionsURL      string
+	DescriptionsModel    string
+	DescriptionsHasKey   bool
+	DescriptionsLanguage string
+	DescriptionsFrom     string
+	DescriptionsUntil    string
+	DescriptionsWake     bool
+
+	Recognition recognitionStanding
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +150,14 @@ func settingsViewOf(cfg config.Config) settingsView {
 		SearchHasKey: cfg.Search.APIKey != "",
 		FacesURL:     shownAddress(cfg.Faces.URL),
 		FacesModel:   cfg.Faces.Model,
+
+		DescriptionsURL:      shownAddress(cfg.Descriptions.URL),
+		DescriptionsModel:    cfg.Descriptions.Model,
+		DescriptionsHasKey:   cfg.Descriptions.APIKey != "",
+		DescriptionsLanguage: cfg.Descriptions.Language,
+		DescriptionsFrom:     cfg.Descriptions.From,
+		DescriptionsUntil:    cfg.Descriptions.Until,
+		DescriptionsWake:     cfg.Descriptions.Wake,
 	}
 	v, _, _ := engine.VaultFor(cfg)
 	view.VaultInitialized = v.Initialized()
@@ -212,6 +229,9 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	if edited.Web.ExternalURL != strings.TrimSpace(r.FormValue("external_url")) {
 		notice = fmt.Sprintf("Saved, and the address now reads %s to match. %s",
 			edited.Web.ExternalURL, savedNotice)
+	}
+	if forgotDescriptionKey(cfg, edited, r) {
+		notice += " " + descriptionKeyForgotten
 	}
 	http.Redirect(w, r, "/settings?"+url.Values{"notice": {notice}}.Encode(), http.StatusSeeOther)
 }
@@ -301,6 +321,7 @@ func applySettings(cfg config.Config, r *http.Request) (config.Config, error) {
 	// more recent statement of what the credentials are.
 	cfg.MQTT = cfg.MQTT.WithoutBrokerUserinfo()
 	cfg.Search, cfg.Faces = editedServices(cfg.Search, cfg.Faces, r)
+	cfg.Descriptions = editedDescriptions(cfg.Descriptions, r)
 
 	if rawAutoLock := strings.TrimSpace(r.FormValue("vault_auto_lock")); rawAutoLock != "" {
 		autoLock, err := time.ParseDuration(rawAutoLock)

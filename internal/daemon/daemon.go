@@ -37,7 +37,8 @@ type Daemon struct {
 	bridge *homeassistant.Bridge
 
 	recognition *recognition.Service
-	// erased wakes the database copy after search or face data has been removed.
+	describer   *recognition.Describer
+	// erased wakes the database copy after search, face or description data has been removed.
 	erased       chan struct{}
 	eraseSettles time.Duration
 
@@ -84,6 +85,7 @@ func New(cfg config.Config) (*Daemon, error) {
 		Notify:        daemon.Notify,
 		HomeAssistant: daemon.bridge,
 		Recognition:   daemon.recognition,
+		Describer:     daemon.describer,
 		OnWarmup:      func(err error) { daemon.reportWarmup("web ui", err) },
 	})
 	return daemon, nil

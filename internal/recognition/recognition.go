@@ -78,11 +78,9 @@ type Service struct {
 	suggestedAt uint64
 
 	phrases phraseMemory
-	counts  countCache
+	counts  countCache[counted]
 
-	wake chan struct{}
-	// walkAgain asks a walk that is under way to start over from the newest picture.
-	walkAgain      atomic.Bool
+	wakeable
 	coverSlots     chan struct{}
 	toldOtherModel atomic.Bool
 
@@ -104,8 +102,8 @@ func New(options Options) *Service {
 		faceHealth:      health{service: "face"},
 		vectors:         newSearchIndex(),
 		people:          newFaceMemory(),
-		counts:          countCache{keptFor: countsKeptFor},
-		wake:            make(chan struct{}, 1),
+		counts:          countCache[counted]{keptFor: countsKeptFor},
+		wakeable:        newWakeable(),
 		coverSlots:      make(chan struct{}, coversAtOnce),
 		now:             time.Now,
 		serviceRest:     serviceRest,
@@ -137,21 +135,6 @@ func (s *Service) FacesAvailable() (bool, error) {
 		return true, nil
 	}
 	return s.store.AnyPeople()
-}
-
-// Wake says that there is something new to look for: a resting sweep looks now rather than at its
-// next quarter of an hour, and one at work starts over from the newest picture.
-func (s *Service) Wake() {
-	s.walkAgain.Store(true)
-	s.roundWithoutWaiting()
-}
-
-// roundWithoutWaiting has the next round follow the one under way, or begin now.
-func (s *Service) roundWithoutWaiting() {
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
 }
 
 // pageSize is how many rows one read of the memory's load takes: the store has a single

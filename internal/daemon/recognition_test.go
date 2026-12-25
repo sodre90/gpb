@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"image"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +21,7 @@ import (
 )
 
 // lookingDaemon is a whole daemon, not started, whose search service is one that likes everything.
-func lookingDaemon(t *testing.T) *Daemon {
+func lookingDaemon(t *testing.T, settings ...func(*config.Config)) *Daemon {
 	t.Helper()
 	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct{ Input []any }
@@ -39,6 +41,9 @@ func lookingDaemon(t *testing.T) *Daemon {
 		t.Fatal(err)
 	}
 	cfg.Search.URL = search.URL
+	for _, set := range settings {
+		set(&cfg)
+	}
 	daemon, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +142,11 @@ func TestTheRunIsOverWhenItsEndIsTold(t *testing.T) {
 // vectorsIn is -1 while there is no database there. Opening one that is missing would make it.
 func vectorsIn(t *testing.T, path string) int {
 	t.Helper()
+	return rowsIn(t, path, "picture_vectors")
+}
+
+func rowsIn(t *testing.T, path, table string) int {
+	t.Helper()
 	if _, err := os.Stat(path); err != nil {
 		return -1
 	}
@@ -146,7 +156,7 @@ func vectorsIn(t *testing.T, path string) int {
 	}
 	defer db.Close()
 	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM picture_vectors`).Scan(&count); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&count); err != nil {
 		return -1
 	}
 	return count
@@ -193,6 +203,88 @@ func TestWhatIsErasedLeavesTheDatabaseCopySoonAfter(t *testing.T) {
 	})
 }
 
+// describingDaemon is one that also has descriptions written, at any time of day, by a chat server
+// that tells no model states.
+func describingDaemon(t *testing.T) *Daemon {
+	t.Helper()
+	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			http.NotFound(w, r)
+			return
+		}
+		io.ReadAll(r.Body)
+		io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"A grey square."}}]}`)
+	}))
+	t.Cleanup(chat.Close)
+	return lookingDaemon(t, func(cfg *config.Config) {
+		cfg.Descriptions.URL = chat.URL
+		cfg.Descriptions.From, cfg.Descriptions.Until = "", ""
+	})
+}
+
+func hasDescription(t *testing.T, d *Daemon, key string) bool {
+	t.Helper()
+	_, found, err := d.store.Description(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestARunThatFinishesWakesTheWriterOfDescriptions(t *testing.T) {
+	daemon := describingDaemon(t)
+	backUp(t, daemon, "a")
+	stop := daemon.startSweep(context.Background())
+	defer stop()
+	eventually(t, "the first description", func() bool { return hasDescription(t, daemon, "a") })
+	// The next look is a quarter of an hour off, so only being woken can find this one soon.
+	time.Sleep(100 * time.Millisecond)
+	backUp(t, daemon, "b")
+
+	if _, err := daemon.runner.claim("sync"); err != nil {
+		t.Fatal(err)
+	}
+	daemon.runner.release()
+
+	eventually(t, "a description of what the run brought", func() bool { return hasDescription(t, daemon, "b") })
+}
+
+func TestAnErasedDescriptionLeavesTheDatabaseCopySoonAfter(t *testing.T) {
+	daemon := describingDaemon(t)
+	daemon.eraseSettles = 20 * time.Millisecond
+	copyPath := filepath.Join(daemon.cfg.DataDir(), databaseCopyFileName)
+	described := func() int { return rowsIn(t, copyPath, "picture_descriptions") }
+	backUp(t, daemon, "a")
+	backUp(t, daemon, "b")
+	stop := daemon.startSweep(context.Background())
+	eventually(t, "both descriptions", func() bool {
+		return hasDescription(t, daemon, "a") && hasDescription(t, daemon, "b")
+	})
+	stop()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		daemon.copyDatabaseOnSchedule(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	eventually(t, "the first copy", func() bool { return described() == 2 })
+
+	if err := daemon.store.Forget("a"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a copy without the forgotten item's description", func() bool { return described() == 1 })
+
+	if err := daemon.describer.DeleteAll(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a copy with no description", func() bool { return described() == 0 })
+}
+
 func TestManyErasuresInARowAreWaitedOut(t *testing.T) {
 	daemon := &Daemon{erased: make(chan struct{}, 1), eraseSettles: 100 * time.Millisecond}
 	var last atomic.Pointer[time.Time]
@@ -216,5 +308,44 @@ func TestManyErasuresInARowAreWaitedOut(t *testing.T) {
 	cancel()
 	if daemon.waitForErasingToSettle(stopped) {
 		t.Error("went ahead although stopping")
+	}
+}
+
+// The pages are handed a writer that is switched off when they are handed none, so the wiring shows
+// only in what they answer.
+func TestThePagesAreHandedTheWriterOfDescriptions(t *testing.T) {
+	const password = "hunter2hunter2"
+	hash, err := config.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := lookingDaemon(t, func(cfg *config.Config) {
+		cfg.Descriptions.URL = "http://127.0.0.1:1"
+		cfg.Web.PasswordHash = hash
+		if err := cfg.Save(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	backUp(t, daemon, "a")
+	pages := daemon.web.Handler()
+	asked := func(request *http.Request) map[string]any {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		pages.ServeHTTP(recorder, request)
+		var answer map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("%s answered %d: %v", request.URL.Path, recorder.Code, err)
+		}
+		return answer
+	}
+
+	signIn := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{"password":"`+password+`"}`))
+	signIn.Header.Set("Content-Type", "application/json")
+	token, _ := asked(signIn)["token"].(string)
+	info := httptest.NewRequest(http.MethodGet, "/api/v1/photos/a/info", nil)
+	info.Header.Set("Authorization", "Bearer "+token)
+
+	if state := asked(info)["description_state"]; state != "waiting" {
+		t.Errorf("description_state = %v, want waiting", state)
 	}
 }

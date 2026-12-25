@@ -81,6 +81,7 @@ type Deps struct {
 	HomeAssistant MQTTBridge
 	OnWarmup      func(err error)
 	Recognition   Recognition
+	Describer     Describer
 }
 
 type Server struct {
@@ -103,6 +104,8 @@ type Server struct {
 	images thumbs.Fetcher
 	// recognition is search by description and faces.
 	recognition Recognition
+	// describer writes a few sentences about each backed-up picture.
+	describer Describer
 	// places turns a name into a box on the map; nil when no lookup is configured, and then
 	// the Photos page offers no search.
 	places PlaceFinder
@@ -147,6 +150,7 @@ func NewServer(deps Deps) *Server {
 		images:        engine.NewImageSource(deps.Auth, deps.Config.Thumbs.RequestsPerSecond, engine.GridBurst),
 		places:        placeFinderFor(deps.Config.Places.LookupURL),
 		recognition:   recognitionOrBothOff(deps),
+		describer:     describerOrOff(deps),
 		wait:          time.Sleep,
 		stop:          stopTheProcess,
 		freeBytes:     syncer.FreeBytes,
@@ -242,6 +246,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /settings/restart", s.requireSession(http.HandlerFunc(s.handleRestart)))
 	mux.Handle("POST /settings/faces/delete", s.requireSession(http.HandlerFunc(s.handleFacesDelete)))
 	mux.Handle("POST /settings/faces/start", s.requireSession(http.HandlerFunc(s.handleFacesStart)))
+	mux.Handle("POST /settings/descriptions/delete", s.requireSession(http.HandlerFunc(s.handleDescriptionsDelete)))
 
 	mux.Handle("GET /album/{id}", s.requireSession(http.HandlerFunc(s.handleAlbum)))
 	mux.Handle("GET /album/{id}/cells", s.requireSessionForFragment(http.HandlerFunc(s.handleAlbumCells)))

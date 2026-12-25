@@ -26,12 +26,16 @@ import (
 // change to either makes the seeded library look unseen, and these tests say so loudly.
 const (
 	searchIdentityInTests = "embeddinggemma-2 512px 70"
+	describerInTests      = "mistral-5-nano in English"
 	faceModelInTests      = "buffalo_l"
 	searchVectorWidth     = 768
 	faceVectorWidth       = 512
 )
 
-const testSearchKey = "sk-test-0123456789-never-to-be-shown"
+const (
+	testSearchKey      = "sk-test-0123456789-never-to-be-shown"
+	testDescriptionKey = "sk-describe-9876543210-never-to-be-shown"
+)
 
 var newestInTheWorld = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
@@ -53,6 +57,13 @@ func searchOnly(cfg *config.Config) { cfg.Faces.URL = "" }
 func facesOnly(cfg *config.Config)  { cfg.Search.URL, cfg.Search.APIKey = "", "" }
 func bothOff(cfg *config.Config)    { searchOnly(cfg); facesOnly(cfg) }
 
+// describing gives descriptions an address nothing is ever sent to, since no test runs the writer,
+// and no hours, so that what the pages say does not depend on when the tests are run.
+func describing(cfg *config.Config) {
+	cfg.Descriptions.URL, cfg.Descriptions.APIKey = "http://127.0.0.1:1", testDescriptionKey
+	cfg.Descriptions.From, cfg.Descriptions.Until = "", ""
+}
+
 func newRecognitionWorld(t *testing.T, settings ...worldSetting) *recognitionWorld {
 	t.Helper()
 	server, _ := testServer(t)
@@ -70,6 +81,9 @@ func newRecognitionWorld(t *testing.T, settings ...worldSetting) *recognitionWor
 	}
 	server.recognition = recognition.New(recognition.Options{
 		Search: server.cfg.Search, Faces: server.cfg.Faces, Store: server.store,
+	})
+	server.describer = recognition.NewDescriber(recognition.DescriberOptions{
+		Descriptions: server.cfg.Descriptions, Store: server.store,
 	})
 
 	world := &recognitionWorld{t: t, server: server, handler: server.Handler(), search: search}
@@ -208,6 +222,25 @@ func (w *recognitionWorld) apiObject(method, path string, payload any) map[strin
 		w.t.Fatalf("%s %s did not answer with JSON: %v", method, path, err)
 	}
 	return answer
+}
+
+// described records what the writer of descriptions brought back for a picture.
+func (w *recognitionWorld) described(key, text string) {
+	w.t.Helper()
+	w.recordDescription(store.PictureDescription{MediaKey: key, Text: text, MadeBy: describerInTests})
+}
+
+func (w *recognitionWorld) failedToDescribe(key string) {
+	w.t.Helper()
+	w.recordDescription(store.PictureDescription{MediaKey: key, MadeBy: describerInTests, Failed: true})
+}
+
+func (w *recognitionWorld) recordDescription(description store.PictureDescription) {
+	w.t.Helper()
+	description.DescribedAt = newestInTheWorld
+	if written, err := w.server.store.SaveDescription(description); err != nil || !written {
+		w.t.Fatalf("recording a description of %s: written %v, %v", description.MediaKey, written, err)
+	}
 }
 
 // keysInOrder are the grid's cells as the page lays them out.

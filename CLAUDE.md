@@ -13,7 +13,7 @@ is written down there with the measurement that produced it.
 
 ```bash
 go build ./...
-go test ./...              # 822 tests across 18 packages
+go test ./...              # 901 tests across 18 packages
 cd spike && go test ./...  # the Phase 0 protocol spike, a separate module
 cd android && ./gradlew testDebugUnitTest assembleDebug  # the Android app; JDK 21 and the SDK
 ```
@@ -49,7 +49,7 @@ internal/engine/         assembling a run: warm the profile, harvest the session
 internal/links/          <photos>/albums/, the symlink view of the pool
 internal/thumbs/         thumbnail fetch and disk cache
 internal/pictures/       a backed-up item as an upright picture, from its file or from Google
-internal/recognition/    photo search and faces: the two services, the sweep, the grouping
+internal/recognition/    search, faces and descriptions: the services, the sweep, the grouping
 internal/vault/          post-quantum encrypted vault (HPKE MLKEM1024-P384, Argon2id, AEAD)
 internal/geo/            where a file says it was taken, read from its own metadata
 internal/places/         a place name to a box on the map, via a Nominatim server

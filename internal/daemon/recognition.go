@@ -21,17 +21,32 @@ const eraseSettlesAfter = 30 * time.Second
 func (d *Daemon) buildRecognition() {
 	d.erased = make(chan struct{}, 1)
 	d.eraseSettles = eraseSettlesAfter
+	// One source for the sweep and the descriptions, so that together they keep the sweep's pace.
+	sweepRenditions := engine.NewImageSource(d.auth, sweepRenditionsPerSecond, 1)
+	backupRunning := func() bool { return d.runner.Activity() != "" }
 	d.recognition = recognition.New(recognition.Options{
 		Search:          d.cfg.Search,
 		Faces:           d.cfg.Faces,
 		Store:           d.store,
-		SweepRenditions: engine.NewImageSource(d.auth, sweepRenditionsPerSecond, 1),
+		SweepRenditions: sweepRenditions,
 		ViewRenditions:  engine.NewImageSource(d.auth, d.cfg.Thumbs.RequestsPerSecond, engine.GridBurst),
-		BackupRunning:   func() bool { return d.runner.Activity() != "" },
+		BackupRunning:   backupRunning,
 		Erased:          d.copyDatabaseSoon,
 	})
+	d.describer = recognition.NewDescriber(recognition.DescriberOptions{
+		Descriptions:  d.cfg.Descriptions,
+		Store:         d.store,
+		Renditions:    sweepRenditions,
+		BackupRunning: backupRunning,
+		Erased:        d.copyDatabaseSoon,
+	})
 	d.store.OnForget(d.forgotten)
-	d.runner.finished = d.recognition.Wake
+	d.runner.finished = d.lookAtWhatIsNew
+}
+
+func (d *Daemon) lookAtWhatIsNew() {
+	d.recognition.Wake()
+	d.describer.Wake()
 }
 
 // forgotten is told of every item the store removes, a move to the vault above all. Neither what
@@ -61,12 +76,13 @@ func (d *Daemon) waitForErasingToSettle(ctx context.Context) bool {
 	}
 }
 
-// startSweep runs the sweep until the returned function is called, which returns once it has
-// stopped: the store must not be closed under it.
+// startSweep runs the sweep and the writer of descriptions until the returned function is called,
+// which returns once both have stopped: the store must not be closed under them.
 func (d *Daemon) startSweep(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	var sweeping sync.WaitGroup
 	sweeping.Go(func() { d.recognition.Run(ctx) })
+	sweeping.Go(func() { d.describer.Run(ctx) })
 	return func() {
 		cancel()
 		sweeping.Wait()
