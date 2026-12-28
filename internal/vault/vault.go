@@ -334,14 +334,20 @@ func initVault(dir, passphrase string, unlock bool, opts ...Option) (v *Vault, s
 			if err != nil {
 				return err
 			}
+			sessionPriv, err := hpke.MLKEM1024P384().NewPrivateKey(rootSeed)
+			if err != nil {
+				buf.destroy()
+				return err
+			}
 			v.resetGuard()
 			sess = &Session{
-				vault:    v,
-				vaultID:  vaultID,
-				seed:     buf,
-				index:    idx,
-				indexSig: idxSig,
+				vault:   v,
+				vaultID: vaultID,
+				seed:    buf,
+				priv:    sessionPriv,
+				thumbs:  newThumbCache(defaultThumbCacheBytes),
 			}
+			sess.setIndexLocked(idx, idxSig)
 		}
 
 		recoveryKey = formatted
@@ -492,6 +498,10 @@ func (v *Vault) UnlockWithRecovery(recoveryKey string) (*Session, error) {
 
 func (v *Vault) openSession(seed []byte, vaultID [vaultIDLen]byte) (*Session, error) {
 	defer clear(seed)
+	priv, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
+	if err != nil {
+		return nil, err
+	}
 	buf, err := newSecretBuf(seed)
 	if err != nil {
 		return nil, err
@@ -500,6 +510,8 @@ func (v *Vault) openSession(seed []byte, vaultID [vaultIDLen]byte) (*Session, er
 		vault:   v,
 		vaultID: vaultID,
 		seed:    buf,
+		priv:    priv,
+		thumbs:  newThumbCache(defaultThumbCacheBytes),
 	}
 	if err := v.withLock(func() error {
 		if err := v.ensureDirs(); err != nil {
@@ -515,6 +527,7 @@ func (v *Vault) openSession(seed []byte, vaultID [vaultIDLen]byte) (*Session, er
 		s.warnings = warnings
 		return nil
 	}); err != nil {
+		s.thumbs.clear()
 		buf.destroy()
 		return nil, err
 	}
@@ -747,14 +760,17 @@ func verifyBlobLocked(path, expectedIDHex string, expectedVaultID [vaultIDLen]by
 // Session represents an unlocked vault with the root seed held in secretBuf.
 // Locking zeroes and unmaps the seed.
 type Session struct {
-	mu       sync.Mutex
-	vault    *Vault
-	vaultID  [vaultIDLen]byte
-	seed     *secretBuf
-	index    *Index
-	indexSig fileStatSig
-	warnings []string
-	locked   bool
+	mu        sync.Mutex
+	vault     *Vault
+	vaultID   [vaultIDLen]byte
+	seed      *secretBuf
+	priv      hpke.PrivateKey
+	index     *Index
+	indexSig  fileStatSig
+	entryByID map[string]int
+	thumbs    *thumbCache
+	warnings  []string
+	locked    bool
 }
 
 func (s *Session) VaultID() string {
@@ -778,14 +794,47 @@ func (s *Session) Lock() {
 		s.seed.destroy()
 		s.seed = nil
 	}
+	if s.thumbs != nil {
+		s.thumbs.clear()
+		s.thumbs = nil
+	}
+	s.priv = nil
 	s.index = nil
+	s.entryByID = nil
 }
 
 func (s *Session) ensureUnlocked() error {
-	if s.locked || s.seed == nil {
+	if s.locked || s.seed == nil || s.priv == nil {
 		return ErrLocked
 	}
 	return nil
+}
+
+func (s *Session) setIndexLocked(idx *Index, sig fileStatSig) {
+	s.index = idx
+	s.indexSig = sig
+	if idx == nil {
+		s.entryByID = nil
+		return
+	}
+	byID := make(map[string]int, len(idx.Items))
+	for i, e := range idx.Items {
+		byID[e.ID] = i
+	}
+	s.entryByID = byID
+	if s.thumbs != nil {
+		s.thumbs.pruneMissing(byID)
+	}
+}
+
+func (s *Session) ensureIndexFreshLocked() error {
+	info, err := os.Stat(s.vault.indexPath())
+	if err == nil && s.index != nil && statSig(info) == s.indexSig {
+		return nil
+	}
+	return s.vault.withLock(func() error {
+		return s.reloadIndexLocked(false)
+	})
 }
 
 func (s *Session) reloadIndexLocked(force bool) error {
@@ -806,12 +855,11 @@ func (s *Session) reloadIndexLocked(force bool) error {
 	if err != nil {
 		return err
 	}
-	s.index = idx
-	s.indexSig = loadedSig
+	s.setIndexLocked(idx, loadedSig)
 	return nil
 }
 
-func (s *Session) blobPathLocked(id string) (string, error) {
+func (s *Session) blobPath(id string) (string, error) {
 	if !isValidItemID(id) {
 		return "", ErrInvalidID
 	}
@@ -828,12 +876,14 @@ func (s *Session) blobPathLocked(id string) (string, error) {
 }
 
 func (s *Session) findEntryLocked(id string) (int, Entry, error) {
-	for i, e := range s.index.Items {
-		if e.ID == id {
-			return i, e, nil
-		}
+	if s.index == nil || s.entryByID == nil {
+		return -1, Entry{}, ErrItemNotFound
 	}
-	return -1, Entry{}, ErrItemNotFound
+	idx, ok := s.entryByID[id]
+	if !ok {
+		return -1, Entry{}, ErrItemNotFound
+	}
+	return idx, s.index.Items[idx], nil
 }
 
 // Seal encrypts src into inbox/ using the vault public key after verifying this
@@ -862,12 +912,30 @@ func (s *Session) Add(ctx context.Context, src io.Reader, meta BlobMeta, thumb [
 	return s.Get(sealed.ID)
 }
 
+func (v *Vault) hasPendingInboxFiles() bool {
+	entries, err := os.ReadDir(v.inboxDir())
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	for _, de := range entries {
+		if !de.IsDir() && strings.HasSuffix(de.Name(), ".gpbv") {
+			return true
+		}
+	}
+	return false
+}
+
 // SyncInbox reloads the index and absorbs any pending .gpbv files in inbox/.
 func (s *Session) SyncInbox() (absorbed int, warnings []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureUnlocked(); err != nil {
 		return 0, nil, err
+	}
+	if s.index != nil && !s.vault.hasPendingInboxFiles() {
+		if info, statErr := os.Stat(s.vault.indexPath()); statErr == nil && statSig(info) == s.indexSig {
+			return 0, nil, nil
+		}
 	}
 	err = s.vault.withLock(func() error {
 		if err := s.reloadIndexLocked(false); err != nil {
@@ -1123,8 +1191,7 @@ func (s *Session) absorbInboxLocked() (int, []string, error) {
 		if err != nil {
 			return 0, warnings, err
 		}
-		s.index = updated
-		s.indexSig = sig
+		s.setIndexLocked(updated, sig)
 	}
 
 	if len(pendingMove) > 0 {
@@ -1152,16 +1219,12 @@ func (s *Session) List() ([]Entry, error) {
 	if err := s.ensureUnlocked(); err != nil {
 		return nil, err
 	}
-	var out []Entry
-	err := s.vault.withLock(func() error {
-		if err := s.reloadIndexLocked(false); err != nil {
-			return err
-		}
-		out = make([]Entry, len(s.index.Items))
-		copy(out, s.index.Items)
-		return nil
-	})
-	return out, err
+	if err := s.ensureIndexFreshLocked(); err != nil {
+		return nil, err
+	}
+	out := make([]Entry, len(s.index.Items))
+	copy(out, s.index.Items)
+	return out, nil
 }
 
 func (s *Session) Get(id string) (Entry, error) {
@@ -1170,66 +1233,107 @@ func (s *Session) Get(id string) (Entry, error) {
 	if err := s.ensureUnlocked(); err != nil {
 		return Entry{}, err
 	}
-	var entry Entry
-	err := s.vault.withLock(func() error {
-		if err := s.reloadIndexLocked(false); err != nil {
-			return err
-		}
-		_, e, err := s.findEntryLocked(id)
-		entry = e
-		return err
-	})
-	return entry, err
+	if err := s.ensureIndexFreshLocked(); err != nil {
+		return Entry{}, err
+	}
+	_, e, err := s.findEntryLocked(id)
+	return e, err
 }
 
 func (s *Session) OpenBlob(id string) (*BlobReader, error) {
+	if !isValidItemID(id) {
+		return nil, ErrInvalidID
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.ensureUnlocked(); err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
-	var (
-		path       string
-		headerHash [sha256.Size]byte
-	)
-	if err := s.vault.withLock(func() error {
-		if err := s.reloadIndexLocked(false); err != nil {
-			return err
-		}
-		_, e, err := s.findEntryLocked(id)
-		if err != nil {
-			return err
-		}
-		hb, err := hex.DecodeString(e.HeaderHash)
-		if err != nil || len(hb) != sha256.Size {
-			return fmt.Errorf("%w: invalid stored header_hash", ErrCorruptIndex)
-		}
-		copy(headerHash[:], hb)
-		p, err := s.blobPathLocked(id)
-		if err != nil {
-			return err
-		}
-		path = p
-		return nil
-	}); err != nil {
+	if err := s.ensureIndexFreshLocked(); err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
+	_, e, err := s.findEntryLocked(id)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	var headerHash [sha256.Size]byte
+	hb, err := hex.DecodeString(e.HeaderHash)
+	if err != nil || len(hb) != sha256.Size {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: invalid stored header_hash", ErrCorruptIndex)
+	}
+	copy(headerHash[:], hb)
+	priv := s.priv
+	s.mu.Unlock()
 
-	seed, err := s.seed.copyBytes()
+	path, err := s.blobPath(id)
 	if err != nil {
 		return nil, err
 	}
-	defer clear(seed)
-	return openBlobFile(path, seed, s.vaultID, &headerHash)
+	br, err := openBlobFileWithPriv(path, priv, s.vaultID, &headerHash)
+	if errors.Is(err, os.ErrNotExist) {
+		if retryPath, pathErr := s.blobPath(id); pathErr == nil && retryPath != path {
+			br, err = openBlobFileWithPriv(retryPath, priv, s.vaultID, &headerHash)
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrItemNotFound
+		}
+	}
+	return br, err
 }
 
 func (s *Session) ReadThumbnail(id string) ([]byte, error) {
-	br, err := s.OpenBlob(id)
-	if err != nil {
+	if !isValidItemID(id) {
+		return nil, ErrInvalidID
+	}
+	s.mu.Lock()
+	if err := s.ensureUnlocked(); err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
-	defer br.Close()
-	return br.ReadThumb()
+	if err := s.ensureIndexFreshLocked(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	_, e, err := s.findEntryLocked(id)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	var headerHash [sha256.Size]byte
+	hb, err := hex.DecodeString(e.HeaderHash)
+	if err != nil || len(hb) != sha256.Size {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: invalid stored header_hash", ErrCorruptIndex)
+	}
+	copy(headerHash[:], hb)
+	hasThumb := e.HasThumb
+	hdrHashHex := e.HeaderHash
+	priv := s.priv
+	thumbs := s.thumbs
+	s.mu.Unlock()
+
+	if !hasThumb {
+		return nil, nil
+	}
+	return thumbs.getOrLoad(id, hdrHashHex, func() ([]byte, error) {
+		path, err := s.blobPath(id)
+		if err != nil {
+			return nil, err
+		}
+		data, err := readBlobThumbFileWithPriv(path, priv, s.vaultID, &headerHash)
+		if errors.Is(err, os.ErrNotExist) {
+			if retryPath, pathErr := s.blobPath(id); pathErr == nil && retryPath != path {
+				data, err = readBlobThumbFileWithPriv(retryPath, priv, s.vaultID, &headerHash)
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, ErrItemNotFound
+			}
+		}
+		return data, err
+	})
 }
 
 func (s *Session) UpdateMeta(id string, fn func(*Entry)) error {
@@ -1269,8 +1373,7 @@ func (s *Session) UpdateMeta(id string, fn func(*Entry)) error {
 		if err != nil {
 			return err
 		}
-		s.index = updated
-		s.indexSig = sig
+		s.setIndexLocked(updated, sig)
 		return nil
 	})
 }
@@ -1319,12 +1422,14 @@ func (s *Session) Delete(id string) error {
 		if err != nil {
 			return err
 		}
-		s.index = updated
-		s.indexSig = sig
+		s.setIndexLocked(updated, sig)
 
 		blobPath := filepath.Join(s.vault.blobsDir(), name)
 		if err := os.Remove(blobPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if s.thumbs != nil {
+			s.thumbs.remove(id)
 		}
 		if err := syncDir(s.vault.blobsDir()); err != nil {
 			return err
@@ -1460,8 +1565,7 @@ func (s *Session) commitIndexLocked(updated *Index) error {
 	if err != nil {
 		return err
 	}
-	s.index = updated
-	s.indexSig = sig
+	s.setIndexLocked(updated, sig)
 	return nil
 }
 
@@ -1501,17 +1605,10 @@ func (s *Session) ListAlbums() ([]VaultAlbum, error) {
 	if err := s.ensureUnlocked(); err != nil {
 		return nil, err
 	}
-	var out []VaultAlbum
-	err := s.vault.withLock(func() error {
-		if err := s.reloadIndexLocked(false); err != nil {
-			return err
-		}
-		out = slices.Clone(s.index.Albums)
-		return nil
-	})
-	if err != nil {
+	if err := s.ensureIndexFreshLocked(); err != nil {
 		return nil, err
 	}
+	out := slices.Clone(s.index.Albums)
 	sort.Slice(out, func(i, j int) bool {
 		ni, nj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
 		if ni != nj {

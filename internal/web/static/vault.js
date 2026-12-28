@@ -8,14 +8,20 @@
   });
 
   let activeUploads = 0;
+  let countdownRemaining = 0;
+  let countdownEl = null;
+  let countdownTimer = null;
 
   wireCopyButtons();
   wirePrintButtons();
   wireConfirmForms();
   wireLoadingForms();
   wireDropzones();
+  wireThumbShimmer();
   wireCountdown();
-  wireLightbox();
+  const openEditDialogFor = wireEditDialog();
+  wireVaultTimeline();
+  wireLightbox(openEditDialogFor);
 
   function wireCopyButtons() {
     document.querySelectorAll("[data-copy-target]").forEach((button) => {
@@ -40,13 +46,31 @@
   }
 
   function wireConfirmForms() {
-    document.querySelectorAll("form[data-confirm]").forEach((form) => {
-      form.addEventListener("submit", (event) => {
-        if (!window.confirm(form.dataset.confirm)) {
-          event.preventDefault();
-        }
-      });
+    document.addEventListener("submit", (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const form = target.closest("form[data-confirm]");
+      if (!form) return;
+      if (!window.confirm(form.dataset.confirm)) {
+        event.preventDefault();
+      }
     });
+  }
+
+  function wireThumbShimmer() {
+    document.querySelectorAll("img.vault-thumb.loading").forEach((img) => {
+      if (img.complete && img.naturalWidth > 0) {
+        img.classList.remove("loading");
+      }
+    });
+    const clearLoading = (event) => {
+      const target = event.target;
+      if (target instanceof HTMLImageElement && target.classList.contains("vault-thumb")) {
+        target.classList.remove("loading");
+      }
+    };
+    document.addEventListener("load", clearLoading, true);
+    document.addEventListener("error", clearLoading, true);
   }
 
   function setButtonLoading(btn, loading, label) {
@@ -582,46 +606,692 @@
     });
   }
 
-  function wireCountdown() {
-    const el = document.getElementById("vault-countdown");
-    if (!el) return;
-    let remaining = Number(el.dataset.remaining || "0");
-    if (!Number.isFinite(remaining) || remaining <= 0) return;
+  function formatRemaining(secs) {
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    if (mins === 0) return `${rem}s`;
+    if (rem === 0) return `${mins}m`;
+    return `${mins}m ${rem}s`;
+  }
 
-    const timer = window.setInterval(() => {
+  function updateVaultCountdown(remainingSeconds) {
+    const parsed = Number(remainingSeconds);
+    if (!Number.isFinite(parsed) || parsed < 0 || !countdownEl) return;
+    countdownRemaining = Math.floor(parsed);
+    countdownEl.dataset.remaining = String(countdownRemaining);
+    if (countdownRemaining <= 0) {
+      if (countdownTimer !== null) {
+        window.clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+      countdownEl.textContent = "locked";
+      window.location.replace("/vault");
+      return;
+    }
+    countdownEl.textContent = formatRemaining(countdownRemaining);
+  }
+
+  function wireCountdown() {
+    countdownEl = document.getElementById("vault-countdown");
+    if (!countdownEl) return;
+    countdownRemaining = Number(countdownEl.dataset.remaining || "0");
+    if (!Number.isFinite(countdownRemaining) || countdownRemaining <= 0) return;
+
+    countdownTimer = window.setInterval(() => {
       if (activeUploads > 0) {
         return;
       }
-      remaining -= 1;
-      if (remaining <= 0) {
-        window.clearInterval(timer);
-        el.textContent = "locked";
+      countdownRemaining -= 1;
+      if (countdownRemaining <= 0) {
+        window.clearInterval(countdownTimer);
+        countdownTimer = null;
+        countdownEl.textContent = "locked";
         window.location.replace("/vault");
         return;
       }
-      const mins = Math.floor(remaining / 60);
-      const secs = remaining % 60;
-      if (mins === 0) {
-        el.textContent = `${secs}s`;
-      } else if (secs === 0) {
-        el.textContent = `${mins}m`;
-      } else {
-        el.textContent = `${mins}m ${secs}s`;
-      }
+      countdownEl.textContent = formatRemaining(countdownRemaining);
     }, 1000);
   }
 
-  function wireLightbox() {
+  function itemDataFromElement(el) {
+    if (!el) return null;
+    return {
+      id: el.dataset.id || "",
+      filename: el.dataset.filename || "",
+      notes: el.dataset.notes || "",
+      tags: el.dataset.tags || "",
+      albumIds: el.dataset.albumIds || "",
+      fromLib: el.dataset.fromLib || "",
+      returnAlbum: el.dataset.returnAlbum || "",
+    };
+  }
+
+  function wireEditDialog() {
+    const editDialog = document.getElementById("vault-edit-dialog");
+    if (!editDialog) return null;
+
+    const titleEl = document.getElementById("vault-edit-title");
+    const editForm = document.getElementById("vault-edit-form");
+    const notesInput = document.getElementById("vault-edit-notes");
+    const tagsInput = document.getElementById("vault-edit-tags");
+    const returnAlbumInput = document.getElementById("vault-edit-return-album");
+    const deleteForm = document.getElementById("vault-edit-delete-form");
+    const deleteReturnAlbumInput = document.getElementById("vault-edit-delete-return-album");
+    const unexcludeWrap = document.getElementById("vault-edit-unexclude-wrap");
+    const unexcludeInput = document.getElementById("vault-edit-unexclude");
+
+    function openEditDialogFor(data) {
+      if (!data || !data.id) return;
+      const encodedID = encodeURIComponent(data.id);
+      const filename = data.filename || "item";
+      if (titleEl) titleEl.textContent = `Edit ${filename}`;
+      if (editForm) editForm.action = `/vault/item/${encodedID}/meta`;
+      if (notesInput) notesInput.value = data.notes || "";
+      if (tagsInput) tagsInput.value = data.tags || "";
+      if (returnAlbumInput) returnAlbumInput.value = data.returnAlbum || "";
+
+      const selectedAlbums = new Set(
+        (data.albumIds || "").split(",").map((s) => s.trim()).filter(Boolean)
+      );
+      editForm?.querySelectorAll('input[name="album_ids"]').forEach((box) => {
+        box.checked = selectedAlbums.has(box.value);
+      });
+
+      if (deleteForm) {
+        deleteForm.action = `/vault/item/${encodedID}/delete`;
+        deleteForm.dataset.confirm = `Permanently delete ${filename} from the vault? This cannot be undone.`;
+      }
+      if (deleteReturnAlbumInput) deleteReturnAlbumInput.value = data.returnAlbum || "";
+      if (unexcludeWrap) unexcludeWrap.hidden = data.fromLib !== "1";
+      if (unexcludeInput) unexcludeInput.checked = false;
+
+      if (!editDialog.open) editDialog.showModal();
+    }
+
+    document.addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const trigger = target.closest("[data-vault-edit]");
+      if (!trigger) return;
+      const holder = trigger.closest(".vault-cell, .vault-file");
+      if (!holder) return;
+      event.preventDefault();
+      openEditDialogFor(itemDataFromElement(holder));
+    });
+
+    editDialog.addEventListener("click", (event) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-edit-close]")) {
+        editDialog.close();
+        return;
+      }
+      if (target === editDialog) {
+        const rect = editDialog.getBoundingClientRect();
+        const outside =
+          event.clientX < rect.left || event.clientX > rect.right ||
+          event.clientY < rect.top || event.clientY > rect.bottom;
+        if (outside) editDialog.close();
+      }
+    });
+
+    return openEditDialogFor;
+  }
+
+  function wireVaultTimeline() {
+    const grid = document.getElementById("vault-grid");
+    if (!grid || !grid.dataset.cells || !grid.dataset.months || Number(grid.dataset.total) <= 0) return;
+
+    const settleDelay = 150;
+    const keptWindows = 40;
+    const overscan = 1.0;
+    const nearby = 0.25;
+    const labelClearance = 22;
+    const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August",
+      "September", "October", "November", "December"];
+
+    const total = Number(grid.dataset.total);
+    const windowSize = Number(grid.dataset.window);
+    const cellsURL = grid.dataset.cells;
+    let bands;
+    try {
+      bands = JSON.parse(grid.dataset.months);
+    } catch {
+      return;
+    }
+    if (!total || !Array.isArray(bands) || bands.length === 0 || !windowSize) return;
+
+    let start = 0;
+    bands.forEach((band) => {
+      band.start = start;
+      band.name = nameOf(band.month);
+      start += band.count;
+    });
+
+    const windows = new Map();
+    const pageCells = Array.from(grid.querySelectorAll(".vault-cell"));
+    const pageOffset = Number(grid.dataset.offset || "0");
+    if (pageCells.length > 0 && pageOffset % windowSize === 0) {
+      keep(pageOffset / windowSize, pageCells);
+    }
+
+    document.querySelectorAll("nav.pager[data-vault-media-pager]").forEach((pager) => pager.remove());
+    grid.classList.add("timeline");
+    parkImages(grid);
+    grid.replaceChildren();
+
+    const now = document.createElement("div");
+    now.className = "timeline-now";
+    now.setAttribute("aria-hidden", "true");
+    grid.append(now);
+
+    const rail = buildRail();
+    document.body.append(rail.element);
+
+    let rows = [];
+    let columns = 0;
+    let metrics = null;
+    let laidOutAt = 0;
+    const mounted = new Map();
+    let settleTimer = null;
+    let dragging = false;
+    let frame = 0;
+
+    layout();
+    if (pageOffset > 0) scrollToIndex(pageOffset);
+    render();
+    fetchPending();
+
+    window.addEventListener("scroll", scheduleRender, { passive: true });
+    const watcher = new ResizeObserver(() => {
+      if (grid.offsetWidth !== laidOutAt) relayout();
+    });
+    watcher.observe(grid);
+
+    grid.gpbVaultTimeline = {
+      length: total,
+      at: cellAt,
+      indexOf: (cell) => Number(cell.dataset.index),
+      cells: cachedCells,
+    };
+
+    function measure() {
+      const probeRow = document.createElement("div");
+      probeRow.className = "vault-grid timeline-row";
+      probeRow.append(blankVaultCell());
+      const probeHead = document.createElement("h2");
+      probeHead.className = "timeline-month";
+      probeHead.textContent = "Probe";
+      grid.append(probeHead, probeRow);
+
+      const style = getComputedStyle(probeRow);
+      const measured = {
+        columns: style.gridTemplateColumns.split(" ").filter(Boolean).length,
+        cellHeight: probeRow.offsetHeight,
+        gap: parseFloat(style.rowGap) || 0,
+        headHeight: probeHead.offsetHeight,
+      };
+      probeHead.remove();
+      probeRow.remove();
+      return measured;
+    }
+
+    function layout() {
+      laidOutAt = grid.offsetWidth;
+      metrics = measure();
+      columns = Math.max(1, metrics.columns);
+      rows = [];
+      let top = 0;
+      bands.forEach((band) => {
+        rows.push({ kind: "head", band, top, height: metrics.headHeight });
+        top += metrics.headHeight + metrics.gap;
+        for (let first = 0; first < band.count; first += columns) {
+          const count = Math.min(columns, band.count - first);
+          rows.push({ kind: "cells", band, top, height: metrics.cellHeight, first: band.start + first, count });
+          top += metrics.cellHeight + metrics.gap;
+        }
+      });
+      grid.style.height = `${top}px`;
+    }
+
+    function relayout() {
+      if (!grid.isConnected) return teardown();
+      const inGrid = window.scrollY > gridTop();
+      const anchor = inGrid ? indexAtTop() : 0;
+      mounted.forEach((element) => {
+        parkImages(element);
+        element.remove();
+      });
+      mounted.clear();
+      layout();
+      if (inGrid) scrollToIndex(anchor);
+      render();
+      scheduleFetch();
+    }
+
+    function scheduleRender() {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        render();
+        scheduleFetch();
+      });
+    }
+
+    function gridTop() {
+      return grid.getBoundingClientRect().top + window.scrollY;
+    }
+
+    function render() {
+      if (!grid.isConnected) return teardown();
+
+      const viewTop = window.scrollY - gridTop();
+      const from = viewTop - window.innerHeight * overscan;
+      const to = viewTop + window.innerHeight * (1 + overscan);
+
+      const wanted = new Set();
+      for (let index = firstRowBelow(from); index < rows.length && rows[index].top <= to; index++) {
+        wanted.add(index);
+        if (!mounted.has(index) || arrived(index)) mount(index);
+        if (isNear(rows[index], viewTop)) resumeImages(mounted.get(index));
+      }
+      mounted.forEach((element, index) => {
+        if (wanted.has(index)) return;
+        parkImages(element);
+        element.remove();
+        mounted.delete(index);
+      });
+
+      const shown = bandAt(viewTop);
+      now.textContent = shown ? shown.name : "";
+      now.hidden = !shown || viewTop <= 0;
+      rail.follow();
+    }
+
+    function arrived(index) {
+      const element = mounted.get(index);
+      const row = rows[index];
+      return element.dataset.pending && fetchedCells(row.first, row.count) !== null;
+    }
+
+    function firstRowBelow(position) {
+      let low = 0;
+      let high = rows.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (rows[middle].top + rows[middle].height < position) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    }
+
+    function mount(index) {
+      const row = rows[index];
+      const element = row.kind === "head" ? headFor(row) : rowFor(row);
+      element.style.top = `${row.top}px`;
+      const previous = mounted.get(index);
+      if (previous) previous.replaceWith(element);
+      else grid.append(element);
+      mounted.set(index, element);
+    }
+
+    function headFor(row) {
+      const head = document.createElement("h2");
+      head.className = "timeline-month";
+      head.textContent = row.band.name;
+      return head;
+    }
+
+    function rowFor(row) {
+      const element = document.createElement("div");
+      element.className = "vault-grid timeline-row";
+      const cells = fetchedCells(row.first, row.count);
+      if (cells) {
+        cells.forEach(parkImages);
+        element.append(...cells);
+      } else {
+        for (let i = 0; i < row.count; i++) element.append(blankVaultCell());
+        element.dataset.pending = "true";
+      }
+      return element;
+    }
+
+    function isNear(row, viewTop) {
+      return row.top + row.height >= viewTop - window.innerHeight * nearby &&
+        row.top <= viewTop + window.innerHeight * (1 + nearby);
+    }
+
+    function parkImages(element) {
+      element.querySelectorAll("img.vault-thumb[src]").forEach((image) => {
+        if (image.complete && image.naturalWidth > 0) return;
+        image.dataset.src = image.getAttribute("src");
+        image.removeAttribute("src");
+      });
+    }
+
+    function resumeImages(element) {
+      element.querySelectorAll("img.vault-thumb[data-src]").forEach((image) => {
+        image.setAttribute("src", image.dataset.src);
+        delete image.dataset.src;
+      });
+    }
+
+    function blankVaultCell() {
+      const figure = document.createElement("figure");
+      figure.className = "vault-cell vault-cell-blank";
+      figure.innerHTML =
+        '<span class="vault-open"><span class="vault-thumb loading"></span></span>' +
+        '<figcaption class="vault-caption">' +
+        '<span class="vault-filename">&nbsp;</span>' +
+        '<span class="vault-meta small muted">&nbsp;</span>' +
+        '<span class="vault-tags"></span>' +
+        '<span class="vault-cell-actions">&nbsp;</span>' +
+        '</figcaption>';
+      return figure;
+    }
+
+    function scheduleFetch() {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(fetchPending, settleDelay);
+    }
+
+    function fetchPending() {
+      if (dragging || !grid.isConnected) return;
+      const needed = new Set();
+      mounted.forEach((element, index) => {
+        if (!element.dataset.pending) return;
+        const row = rows[index];
+        for (let i = row.first; i < row.first + row.count; i += windowSize) needed.add(Math.floor(i / windowSize));
+        needed.add(Math.floor((row.first + row.count - 1) / windowSize));
+      });
+      needed.forEach((number) => fetchWindow(number).then(render, render));
+      forget(needed);
+    }
+
+    function fetchWindow(number) {
+      if (windows.has(number)) return windows.get(number).promise;
+      const offset = number * windowSize;
+      const promise = fetch(windowURL(offset))
+        .then((response) => {
+          if (response.status === 401) {
+            if (window.gpb && window.gpb.signInAgain) window.gpb.signInAgain();
+            else window.location.replace("/login");
+            return [];
+          }
+          if (response.status === 403) {
+            window.location.replace("/vault");
+            return [];
+          }
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const rem = response.headers.get("X-Vault-Remaining");
+          if (rem !== null && rem !== "") updateVaultCountdown(Number(rem));
+          return response.text();
+        })
+        .then((html) => {
+          const cells = html ? parseCells(html) : [];
+          keep(number, cells);
+          return cells;
+        })
+        .catch((error) => {
+          windows.delete(number);
+          throw error;
+        });
+      windows.set(number, { promise, cells: null, number });
+      return promise;
+    }
+
+    function windowURL(offset) {
+      const url = new URL(cellsURL, location.href);
+      url.searchParams.set("offset", offset);
+      url.searchParams.set("limit", windowSize);
+      return url.pathname + url.search;
+    }
+
+    function parseCells(html) {
+      const holder = document.createElement("template");
+      holder.innerHTML = html;
+      return Array.from(holder.content.querySelectorAll(".vault-cell"));
+    }
+
+    function keep(number, cells) {
+      cells.forEach((cell, i) => (cell.dataset.index = number * windowSize + i));
+      windows.set(number, { promise: Promise.resolve(cells), cells, number });
+    }
+
+    function fetchedCells(first, count) {
+      const cells = [];
+      for (let i = first; i < first + count; i++) {
+        const held = windows.get(Math.floor(i / windowSize));
+        if (!held || !held.cells) return null;
+        const cell = held.cells[i % windowSize];
+        if (!cell) return null;
+        cells.push(cell);
+      }
+      return cells;
+    }
+
+    function forget(keeping) {
+      if (windows.size <= keptWindows) return;
+      const here = indexAtTop() / windowSize;
+      Array.from(windows.values())
+        .filter((held) => !keeping.has(held.number))
+        .sort((a, b) => Math.abs(b.number - here) - Math.abs(a.number - here))
+        .slice(0, windows.size - keptWindows)
+        .forEach((held) => windows.delete(held.number));
+    }
+
+    function cellAt(index) {
+      const number = Math.floor(index / windowSize);
+      return fetchWindow(number).then((cells) => cells[index % windowSize]);
+    }
+
+    function* cachedCells() {
+      for (const held of windows.values()) if (held.cells) yield* held.cells;
+    }
+
+    function bandAt(position) {
+      const index = firstRowBelow(position);
+      return index < rows.length ? rows[index].band : bands[bands.length - 1];
+    }
+
+    function indexAtTop() {
+      const index = firstRowBelow(window.scrollY - gridTop());
+      for (let i = index; i < rows.length; i++) if (rows[i].kind === "cells") return rows[i].first;
+      return 0;
+    }
+
+    function rowOfIndex(itemIndex) {
+      let low = 0;
+      let high = rows.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        const row = rows[middle];
+        const last = row.kind === "cells" ? row.first + row.count - 1 : row.band.start - 1;
+        if (last < itemIndex) low = middle + 1;
+        else high = middle;
+      }
+      return Math.min(low, rows.length - 1);
+    }
+
+    function scrollToIndex(itemIndex) {
+      const rowIndex = rowOfIndex(itemIndex);
+      const row = rows[rowIndex];
+      const target = row.kind === "cells" && row.first === row.band.start && rowIndex > 0 ? rows[rowIndex - 1] : row;
+      window.scrollTo({ top: gridTop() + target.top, behavior: "instant" });
+    }
+
+    function buildRail() {
+      const element = document.createElement("div");
+      element.className = "rail";
+      element.hidden = true;
+      element.setAttribute("role", "slider");
+      element.setAttribute("tabindex", "0");
+      element.setAttribute("aria-label", "Vault timeline scrubber");
+      element.setAttribute("aria-orientation", "vertical");
+      element.setAttribute("aria-valuemin", "0");
+      element.setAttribute("aria-valuemax", String(Math.max(0, total - 1)));
+      element.setAttribute("aria-valuenow", "0");
+      element.innerHTML =
+        '<div class="rail-track"><div class="rail-mark"></div>' +
+        '<div class="rail-label" hidden></div></div>';
+      const track = element.querySelector(".rail-track");
+      const mark = element.querySelector(".rail-mark");
+      const label = element.querySelector(".rail-label");
+
+      function fractionOf(itemIndex) {
+        return total > 1 ? itemIndex / (total - 1) : 0;
+      }
+
+      function place() {
+        track.querySelectorAll(".rail-year").forEach((year) => year.remove());
+        const height = track.clientHeight;
+        let lastYear = null;
+        let lastAt = -Infinity;
+        bands.forEach((band) => {
+          const year = band.month ? band.month.slice(0, 4) : "";
+          if (year === lastYear || !year) return;
+          const at = fractionOf(band.start) * height;
+          if (at - lastAt < labelClearance) return;
+          const tick = document.createElement("span");
+          tick.className = "rail-year";
+          tick.textContent = year;
+          tick.style.top = `${at}px`;
+          track.append(tick);
+          lastYear = year;
+          lastAt = at;
+        });
+      }
+
+      let placedFor = 0;
+
+      function follow() {
+        const box = grid.getBoundingClientRect();
+        const onScreen = box.bottom > 0 && box.top < window.innerHeight;
+        const worthIt = box.height > window.innerHeight * 1.5;
+        element.hidden = !(onScreen && worthIt);
+        if (element.hidden) return;
+        if (track.clientHeight !== placedFor) {
+          placedFor = track.clientHeight;
+          place();
+        }
+        const current = indexAtTop();
+        mark.style.top = `${fractionOf(current) * track.clientHeight}px`;
+        element.setAttribute("aria-valuenow", String(current));
+        element.setAttribute("aria-valuetext", bandOfIndex(current).name);
+      }
+
+      function indexUnder(clientY) {
+        const box = track.getBoundingClientRect();
+        const fraction = Math.min(1, Math.max(0, (clientY - box.top) / box.height));
+        return Math.round(fraction * (total - 1));
+      }
+
+      function say(itemIndex, clientY) {
+        const box = track.getBoundingClientRect();
+        label.textContent = bandOfIndex(itemIndex).name;
+        label.style.top = `${Math.min(box.height, Math.max(0, clientY - box.top))}px`;
+        label.hidden = false;
+      }
+
+      element.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        element.setPointerCapture(event.pointerId);
+        dragging = true;
+        element.classList.add("rail-dragging");
+        const itemIndex = indexUnder(event.clientY);
+        scrollToIndex(itemIndex);
+        say(itemIndex, event.clientY);
+      });
+
+      element.addEventListener("pointermove", (event) => {
+        const itemIndex = indexUnder(event.clientY);
+        say(itemIndex, event.clientY);
+        if (dragging) scrollToIndex(itemIndex);
+      });
+
+      const letGo = (event) => {
+        if (!dragging) return;
+        dragging = false;
+        element.classList.remove("rail-dragging");
+        if (event && (event.pointerType === "touch" || event.type === "pointercancel")) {
+          label.hidden = true;
+        }
+        scheduleFetch();
+      };
+      element.addEventListener("pointerup", letGo);
+      element.addEventListener("pointercancel", letGo);
+      element.addEventListener("pointerleave", () => {
+        if (!dragging) label.hidden = true;
+      });
+      element.addEventListener("blur", () => {
+        if (!dragging) label.hidden = true;
+      });
+      element.addEventListener("keydown", (event) => {
+        const current = indexAtTop();
+        const stepSmall = Math.max(1, Math.round(total / 40));
+        const stepLarge = Math.max(1, Math.round(total / 10));
+        let next = null;
+        if (event.key === "ArrowDown") next = Math.min(total - 1, current + stepSmall);
+        else if (event.key === "ArrowUp") next = Math.max(0, current - stepSmall);
+        else if (event.key === "PageDown") next = Math.min(total - 1, current + stepLarge);
+        else if (event.key === "PageUp") next = Math.max(0, current - stepLarge);
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = total - 1;
+        if (next === null) return;
+        event.preventDefault();
+        scrollToIndex(next);
+        const box = track.getBoundingClientRect();
+        say(next, box.top + fractionOf(next) * box.height);
+        element.setAttribute("aria-valuenow", String(next));
+        element.setAttribute("aria-valuetext", bandOfIndex(next).name);
+        scheduleFetch();
+      });
+
+      return { element, place, follow };
+    }
+
+    function bandOfIndex(itemIndex) {
+      let low = 0;
+      let high = bands.length - 1;
+      while (low < high) {
+        const middle = (low + high + 1) >> 1;
+        if (bands[middle].start <= itemIndex) low = middle;
+        else high = middle - 1;
+      }
+      return bands[low];
+    }
+
+    function nameOf(month) {
+      if (!month) return "No date";
+      return `${monthNames[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
+    }
+
+    function teardown() {
+      window.removeEventListener("scroll", scheduleRender);
+      watcher.disconnect();
+      rail.element.remove();
+    }
+  }
+
+  function wireLightbox(openEditDialogFor) {
     const grid = document.getElementById("vault-grid");
     if (!grid) return;
 
-    const cells = Array.from(grid.querySelectorAll(".vault-cell"));
+    const source = grid.gpbVaultTimeline ? grid.gpbVaultTimeline : (() => {
+      const cells = Array.from(grid.querySelectorAll(".vault-cell"));
+      return {
+        length: cells.length,
+        at: (index) => Promise.resolve(cells[index]),
+        indexOf: (cell) => cells.indexOf(cell),
+      };
+    })();
     let showing = -1;
+    let asked = 0;
+    let currentCell = null;
     let framed = null;
     let scale = 1;
     let panX = 0;
     let panY = 0;
-    const furthestIn = 6;
+    const furthestIn = 8;
     const dragSlop = 3;
 
     const dialog = document.createElement("dialog");
@@ -634,7 +1304,10 @@
       '<div class="vault-viewer-stage"></div>' +
       '<figcaption class="vault-viewer-caption"></figcaption>' +
       '<p class="vault-viewer-counter small"></p>' +
-      '<div class="vault-viewer-actions"><a class="btn" data-download href="#">Download</a></div>' +
+      '<div class="vault-viewer-actions">' +
+      '<a class="btn" data-download href="#">Download</a>' +
+      (openEditDialogFor ? '<button type="button" class="btn" data-viewer-edit>Edit</button>' : '') +
+      '</div>' +
       '</figure>';
     document.body.append(dialog);
 
@@ -642,6 +1315,7 @@
     const caption = dialog.querySelector(".vault-viewer-caption");
     const counter = dialog.querySelector(".vault-viewer-counter");
     const download = dialog.querySelector("[data-download]");
+    const editBtn = dialog.querySelector("[data-viewer-edit]");
     const stepButtons = dialog.querySelectorAll("[data-step]");
 
     function zoomable() {
@@ -653,6 +1327,7 @@
     }
 
     function hold() {
+      stage.classList.toggle("vault-viewer-near", scale > 1);
       if (!framed) return;
       const spare = (extent, frame) => Math.max(0, (extent * scale - frame) / 2);
       panX = within(panX, spare(framed.offsetWidth, stage.clientWidth));
@@ -678,19 +1353,48 @@
       hold();
     }
 
-    function present(index) {
-      if (cells.length === 0) return;
-      showing = (index + cells.length) % cells.length;
-      const cell = cells[showing];
+    function zoomAboutTheMiddle(by) {
+      const box = stage.getBoundingClientRect();
+      zoomAbout(by, box.left + box.width / 2, box.top + box.height / 2);
+    }
+
+    function pixelForPixel() {
+      return Math.min(furthestIn, Math.max(2, framed.naturalWidth / framed.offsetWidth || 2));
+    }
+
+    function closerOrBack(clientX, clientY) {
+      if (scale > 1) return fit();
+      zoomAbout(pixelForPixel(), clientX, clientY);
+    }
+
+    function show(index) {
+      if (source.length === 0 || index < 0) return;
+      const target = (index + source.length) % source.length;
+      const request = ++asked;
+      Promise.resolve(source.at(target))
+        .then((cell) => {
+          if (request === asked && cell) {
+            showing = target;
+            present(cell, target);
+          }
+        })
+        .catch(() => {});
+    }
+
+    function present(cell, index) {
+      currentCell = cell;
       const id = encodeURIComponent(cell.dataset.id);
       const filename = cell.dataset.filename || "Item";
       const fileURL = `/vault/file/${id}`;
       download.href = `${fileURL}?download=1`;
 
       const details = [filename, cell.dataset.date, cell.dataset.size].filter(Boolean).join(" · ");
-      caption.textContent = cell.dataset.notes ? `${details} — ${cell.dataset.notes}` : details;
-      counter.textContent = cells.length > 1 ? `${showing + 1} of ${cells.length}` : "";
-      stepButtons.forEach((btn) => { btn.hidden = cells.length <= 1; });
+      const extra = [];
+      if (cell.dataset.notes) extra.push(cell.dataset.notes);
+      if (cell.dataset.tags) extra.push(`#${cell.dataset.tags.split(",").map((s) => s.trim()).filter(Boolean).join(" #")}`);
+      caption.textContent = extra.length ? `${details} — ${extra.join(" · ")}` : details;
+      counter.textContent = source.length > 1 ? `${index + 1} of ${source.length}` : "";
+      stepButtons.forEach((btn) => { btn.hidden = source.length <= 1; });
 
       if (cell.dataset.kind === "video") {
         const video = document.createElement("video");
@@ -709,18 +1413,21 @@
       }
 
       stage.replaceChildren(framed);
+      dragFrom = null;
+      dragged = false;
       fit();
       if (!dialog.open) dialog.showModal();
     }
 
     function step(by) {
-      if (cells.length <= 1) return;
-      present(showing + by);
+      if (source.length <= 1) return;
+      show((showing + by + source.length) % source.length);
     }
 
     const touches = new Map();
     let pinch = null;
     let dragFrom = null;
+    let dragged = false;
     let touchStart = null;
     let touchMoved = false;
     let suppressClickUntil = 0;
@@ -740,126 +1447,156 @@
     }
 
     dialog.addEventListener("pointerdown", (event) => {
-      if (event.pointerType !== "touch") return;
-      if (!event.target.closest(".vault-viewer-stage") || event.target.closest("video")) return;
-      touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      if (touches.size === 2 && zoomable()) {
-        const geo = twoTouchGeometry();
-        pinch = { dist: geo.dist, midX: geo.midX, midY: geo.midY, scale, panX, panY };
-        touchStart = null;
-        dragFrom = null;
-        touchMoved = true;
-      } else if (touches.size === 1) {
-        touchStart = { x: event.clientX, y: event.clientY };
-        touchMoved = false;
-        if (scale > 1) dragFrom = { x: event.clientX, y: event.clientY, panX, panY };
+      if (event.pointerType === "touch") {
+        if (!event.target.closest(".vault-viewer-stage") || event.target.closest("video")) return;
+        touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (touches.size === 2 && zoomable()) {
+          const geo = twoTouchGeometry();
+          pinch = { dist: geo.dist, midX: geo.midX, midY: geo.midY, scale, panX, panY };
+          touchStart = null;
+          dragFrom = null;
+          touchMoved = true;
+        } else if (touches.size === 1) {
+          touchStart = { x: event.clientX, y: event.clientY };
+          touchMoved = false;
+          if (scale > 1) dragFrom = { x: event.clientX, y: event.clientY, panX, panY };
+        }
+        return;
       }
+
+      dragged = false;
+      if (event.button !== 0 || !zoomable() || scale === 1 || !event.target.closest(".vault-viewer-stage")) return;
+      dragFrom = { x: event.clientX, y: event.clientY, panX, panY };
     });
 
     dialog.addEventListener("pointermove", (event) => {
-      if (event.pointerType !== "touch" || !touches.has(event.pointerId)) return;
-      touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      if (pinch && touches.size >= 2 && zoomable()) {
-        const geo = twoTouchGeometry();
-        const nextScale = Math.min(furthestIn, Math.max(1, pinch.scale * (geo.dist / pinch.dist)));
-        const growth = nextScale / pinch.scale;
-        const box = stage.getBoundingClientRect();
-        const centerX = box.left + box.width / 2;
-        const centerY = box.top + box.height / 2;
-        panX = pinch.panX + (1 - growth) * (pinch.midX - (centerX + pinch.panX)) + (geo.midX - pinch.midX);
-        panY = pinch.panY + (1 - growth) * (pinch.midY - (centerY + pinch.panY)) + (geo.midY - pinch.midY);
-        scale = nextScale;
-        touchMoved = true;
-        hold();
-        return;
-      }
-      if (dragFrom && scale > 1) {
-        panX = dragFrom.panX + event.clientX - dragFrom.x;
-        panY = dragFrom.panY + event.clientY - dragFrom.y;
-        if (Math.hypot(event.clientX - dragFrom.x, event.clientY - dragFrom.y) > dragSlop) {
+      if (event.pointerType === "touch" && touches.has(event.pointerId)) {
+        touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (pinch && touches.size >= 2 && zoomable()) {
+          const geo = twoTouchGeometry();
+          const nextScale = Math.min(furthestIn, Math.max(1, pinch.scale * (geo.dist / pinch.dist)));
+          const growth = nextScale / pinch.scale;
+          const box = stage.getBoundingClientRect();
+          const centerX = box.left + box.width / 2;
+          const centerY = box.top + box.height / 2;
+          panX = pinch.panX + (1 - growth) * (pinch.midX - (centerX + pinch.panX)) + (geo.midX - pinch.midX);
+          panY = pinch.panY + (1 - growth) * (pinch.midY - (centerY + pinch.panY)) + (geo.midY - pinch.midY);
+          scale = nextScale;
           touchMoved = true;
+          hold();
+          return;
         }
-        hold();
+        if (dragFrom && scale > 1) {
+          panX = dragFrom.panX + event.clientX - dragFrom.x;
+          panY = dragFrom.panY + event.clientY - dragFrom.y;
+          if (Math.hypot(event.clientX - dragFrom.x, event.clientY - dragFrom.y) > dragSlop) {
+            touchMoved = true;
+          }
+          hold();
+          return;
+        }
+        if (touchStart && scale === 1 && framed) {
+          const dx = event.clientX - touchStart.x;
+          const dy = event.clientY - touchStart.y;
+          if (Math.hypot(dx, dy) > 8) touchMoved = true;
+          if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 10) {
+            framed.style.transform = `translate(${dx * 0.45}px, 0px) scale(1)`;
+          } else if (dy > 10 && dy > Math.abs(dx) * 1.2) {
+            framed.style.transform = `translate(0px, ${dy * 0.65}px) scale(1)`;
+          }
+        }
         return;
       }
-      if (touchStart && scale === 1 && framed) {
-        const dx = event.clientX - touchStart.x;
-        const dy = event.clientY - touchStart.y;
-        if (Math.hypot(dx, dy) > 8) touchMoved = true;
-        if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 10) {
-          framed.style.transform = `translate(${dx * 0.45}px, 0px) scale(1)`;
-        } else if (dy > 10 && dy > Math.abs(dx) * 1.2) {
-          framed.style.transform = `translate(0px, ${dy * 0.65}px) scale(1)`;
-        }
-      }
+
+      if (!dragFrom) return;
+      panX = dragFrom.panX + event.clientX - dragFrom.x;
+      panY = dragFrom.panY + event.clientY - dragFrom.y;
+      dragged = dragged || Math.hypot(event.clientX - dragFrom.x, event.clientY - dragFrom.y) > dragSlop;
+      hold();
     });
 
     const letGo = (event) => {
-      if (event.pointerType !== "touch" || !touches.has(event.pointerId)) return;
-      const start = touchStart;
-      const wasPinch = Boolean(pinch);
-      const moved = touchMoved;
-      touches.delete(event.pointerId);
+      if (event.pointerType === "touch" && touches.has(event.pointerId)) {
+        const start = touchStart;
+        const wasPinch = Boolean(pinch);
+        const moved = touchMoved;
+        touches.delete(event.pointerId);
 
-      if (touches.size < 2 && pinch) {
-        pinch = null;
-        if (scale < 1.05) fit();
-        suppressSyntheticClick();
-      }
-      if (touches.size === 0) {
-        dragFrom = null;
-        touchStart = null;
-        if (!wasPinch && start && scale === 1) {
-          const dx = event.clientX - start.x;
-          const dy = event.clientY - start.y;
-          if (cells.length > 1 && Math.abs(dx) >= 50 && Math.abs(dy) < 80) {
-            suppressSyntheticClick();
-            step(dx < 0 ? 1 : -1);
-            return;
-          }
-          if (dy >= 90 && Math.abs(dx) < 80) {
-            suppressSyntheticClick();
-            dialog.close();
-            return;
-          }
-          hold();
-          if (!moved && zoomable() && event.target === framed) {
+        if (touches.size < 2 && pinch) {
+          pinch = null;
+          if (scale < 1.05) fit();
+          suppressSyntheticClick();
+        }
+        if (touches.size === 0) {
+          dragFrom = null;
+          touchStart = null;
+          if (!wasPinch && start && scale === 1) {
+            const dx = event.clientX - start.x;
+            const dy = event.clientY - start.y;
+            if (source.length > 1 && Math.abs(dx) >= 50 && Math.abs(dy) < 80) {
+              suppressSyntheticClick();
+              step(dx < 0 ? 1 : -1);
+              return;
+            }
+            if (dy >= 90 && Math.abs(dx) < 80) {
+              suppressSyntheticClick();
+              dialog.close();
+              return;
+            }
+            hold();
+            if (!moved && zoomable() && event.target === framed) {
+              const now = Date.now();
+              if (now - lastTap.time < 320 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 35) {
+                lastTap = { x: 0, y: 0, time: 0 };
+                suppressSyntheticClick();
+                zoomAbout(2.5, event.clientX, event.clientY);
+                return;
+              }
+              lastTap = { x: event.clientX, y: event.clientY, time: now };
+              suppressSyntheticClick();
+              return;
+            }
+          } else if (!wasPinch && start && scale > 1 && !moved && zoomable() && event.target === framed) {
             const now = Date.now();
             if (now - lastTap.time < 320 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 35) {
               lastTap = { x: 0, y: 0, time: 0 };
               suppressSyntheticClick();
-              zoomAbout(2.5, event.clientX, event.clientY);
+              fit();
               return;
             }
             lastTap = { x: event.clientX, y: event.clientY, time: now };
             suppressSyntheticClick();
-            return;
-          }
-        } else if (!wasPinch && start && scale > 1 && !moved && zoomable() && event.target === framed) {
-          const now = Date.now();
-          if (now - lastTap.time < 320 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 35) {
-            lastTap = { x: 0, y: 0, time: 0 };
+          } else if (moved) {
             suppressSyntheticClick();
-            fit();
-            return;
           }
-          lastTap = { x: event.clientX, y: event.clientY, time: now };
-          suppressSyntheticClick();
-        } else if (moved) {
-          suppressSyntheticClick();
         }
+        return;
       }
+
+      dragFrom = null;
     };
     dialog.addEventListener("pointerup", letGo);
     dialog.addEventListener("pointercancel", letGo);
+
+    dialog.addEventListener("wheel", (event) => {
+      if (!zoomable() || !event.target.closest(".vault-viewer-stage")) return;
+      event.preventDefault();
+      const pixels = event.deltaY * ({ 1: 16, 2: 400 }[event.deltaMode] || 1);
+      zoomAbout(Math.exp(-pixels / 400), event.clientX, event.clientY);
+    }, { passive: false });
 
     dialog.addEventListener("click", (event) => {
       if (performance.now() < suppressClickUntil) {
         suppressClickUntil = 0;
         return;
       }
+      if (dragged) {
+        dragged = false;
+        return;
+      }
       const stepper = event.target.closest("[data-step]");
       if (stepper) return step(Number(stepper.dataset.step));
+      if (event.target === framed && zoomable()) return closerOrBack(event.clientX, event.clientY);
       if (!event.target.closest("figure") || event.target === stage || event.target.closest("[data-close]")) {
         dialog.close();
       }
@@ -868,11 +1605,30 @@
     dialog.addEventListener("keydown", (event) => {
       if (event.key === "ArrowRight") step(1);
       if (event.key === "ArrowLeft") step(-1);
+      if (event.key === "+" || event.key === "=") zoomAboutTheMiddle(1.25);
+      if (event.key === "-") zoomAboutTheMiddle(1 / 1.25);
       if (event.key === "0") fit();
     });
 
+    window.addEventListener("resize", () => {
+      if (dialog.open) hold();
+    });
+
+    if (editBtn) {
+      editBtn.addEventListener("click", () => {
+        if (!currentCell) return;
+        const data = itemDataFromElement(currentCell);
+        dialog.close();
+        openEditDialogFor(data);
+      });
+    }
+
     dialog.addEventListener("close", () => {
+      asked += 1;
       suppressClickUntil = 0;
+      dragFrom = null;
+      dragged = false;
+      currentCell = null;
       stage.replaceChildren();
       framed = null;
       fit();
@@ -883,7 +1639,9 @@
       if (!trigger) return;
       const cell = trigger.closest(".vault-cell");
       if (!cell) return;
-      present(cells.indexOf(cell));
+      const index = source.indexOf(cell);
+      if (index < 0 || Number.isNaN(index)) return;
+      show(index);
     });
   }
 })();

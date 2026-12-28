@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"crypto/hpke"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
@@ -34,11 +35,19 @@ type BlobReader struct {
 var _ io.ReadSeekCloser = (*BlobReader)(nil)
 
 func openBlobFile(path string, rootSeed []byte, expectedVaultID [vaultIDLen]byte, expectedHeaderHash *[sha256.Size]byte) (*BlobReader, error) {
+	priv, err := hpke.MLKEM1024P384().NewPrivateKey(rootSeed)
+	if err != nil {
+		return nil, err
+	}
+	return openBlobFileWithPriv(path, priv, expectedVaultID, expectedHeaderHash)
+}
+
+func openBlobFileWithPriv(path string, priv hpke.PrivateKey, expectedVaultID [vaultIDLen]byte, expectedHeaderHash *[sha256.Size]byte) (*BlobReader, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	br, err := newBlobReader(f, rootSeed, expectedVaultID, expectedHeaderHash)
+	br, err := newBlobReaderWithPriv(f, priv, expectedVaultID, expectedHeaderHash)
 	if err != nil {
 		_ = f.Close()
 		return nil, err
@@ -47,6 +56,14 @@ func openBlobFile(path string, rootSeed []byte, expectedVaultID [vaultIDLen]byte
 }
 
 func newBlobReader(f *os.File, rootSeed []byte, expectedVaultID [vaultIDLen]byte, expectedHeaderHash *[sha256.Size]byte) (*BlobReader, error) {
+	priv, err := hpke.MLKEM1024P384().NewPrivateKey(rootSeed)
+	if err != nil {
+		return nil, err
+	}
+	return newBlobReaderWithPriv(f, priv, expectedVaultID, expectedHeaderHash)
+}
+
+func newBlobReaderWithPriv(f *os.File, priv hpke.PrivateKey, expectedVaultID [vaultIDLen]byte, expectedHeaderHash *[sha256.Size]byte) (*BlobReader, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -79,7 +96,7 @@ func newBlobReader(f *os.File, rootSeed []byte, expectedVaultID [vaultIDLen]byte
 		return nil, err
 	}
 
-	fileKey, err := decapsulateFileKey(rootSeed, hdr)
+	fileKey, err := decapsulateFileKeyWithPriv(priv, hdr)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +139,42 @@ func newBlobReader(f *os.File, rootSeed []byte, expectedVaultID [vaultIDLen]byte
 		bodyOffset: bodyOffset,
 		numChunks:  numChunks,
 	}, nil
+}
+
+// readBlobThumbFileWithPriv decrypts only the header and thumbnail box,
+// skipping EOF seek, footer authentication, and metadata JSON decoding.
+func readBlobThumbFileWithPriv(path string, priv hpke.PrivateKey, expectedVaultID [vaultIDLen]byte, expectedHeaderHash *[sha256.Size]byte) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	hdr, err := readBlobHeader(f)
+	if err != nil {
+		return nil, err
+	}
+	if subtle.ConstantTimeCompare(hdr.VaultID[:], expectedVaultID[:]) != 1 {
+		return nil, ErrVaultIDMismatch
+	}
+	if expectedHeaderHash != nil && subtle.ConstantTimeCompare(hdr.HeaderHash[:], expectedHeaderHash[:]) != 1 {
+		return nil, ErrHeaderMismatch
+	}
+	if !hdr.HasThumb() || hdr.ThumbCTLen == 0 {
+		return nil, nil
+	}
+
+	fileKey, err := decapsulateFileKeyWithPriv(priv, hdr)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(fileKey)
+
+	ct, err := readSectionAt(f, int64(blobHeaderLen)+int64(hdr.MetaCTLen), int(hdr.ThumbCTLen))
+	if err != nil {
+		return nil, err
+	}
+	return openThumbBox(fileKey, hdr, ct)
 }
 
 func (r *BlobReader) Header() *BlobHeader { return r.header }

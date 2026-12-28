@@ -2258,6 +2258,7 @@ iframe.vnc {
 
 @media (prefers-reduced-motion: reduce) {
   .thumb.loading,
+  .vault-thumb.loading,
   table.albums tr.albums-saved td,
   .vault-spinner {
     animation: none;
@@ -2270,13 +2271,15 @@ iframe.vnc {
 
 /* ---------- timeline ---------- */
 
-.grid.timeline {
+.grid.timeline,
+.vault-grid.timeline {
   display: block;
   position: relative;
   margin: var(--s-4) 0;
 }
 
-main:has(.grid.timeline) {
+main:has(.grid.timeline),
+main:has(.vault-grid.timeline) {
   padding-right: 3.5rem;
 }
 
@@ -2285,6 +2288,10 @@ main:has(.grid.timeline) {
   left: 0;
   right: 0;
   margin: 0;
+}
+
+.vault-grid.timeline .timeline-row {
+  display: grid;
 }
 
 .timeline-month {
@@ -2409,7 +2416,8 @@ main:has(.grid.timeline) {
     height: 0.95rem;
   }
 
-  main:has(.grid.timeline) {
+  main:has(.grid.timeline),
+  main:has(.vault-grid.timeline) {
     padding-right: 2.5rem;
   }
 }
@@ -3208,6 +3216,22 @@ main:has(.vault-grid) {
   transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
 }
 
+.vault-thumb.loading {
+  background-color: var(--surface-2);
+  background-image: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, currentColor 14%, transparent) 50%,
+    transparent 80%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+.vault-cell-blank .vault-thumb {
+  display: block;
+}
+
 .vault-kind {
   position: absolute;
   top: 0.5rem;
@@ -3230,9 +3254,19 @@ main:has(.vault-grid) {
 .vault-filename {
   font-size: var(--t-small);
   font-weight: 600;
+  line-height: 1.35;
+  height: 1.35em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.vault-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+  height: 1.35em;
 }
 
 .vault-notes {
@@ -3246,6 +3280,15 @@ main:has(.vault-grid) {
   margin: 0;
 }
 
+.vault-cell .vault-tags {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  align-items: center;
+  gap: var(--s-1);
+  height: 1.5rem;
+}
+
 .vault-tag {
   display: inline-block;
   padding: 0.08rem 0.5rem;
@@ -3255,6 +3298,7 @@ main:has(.vault-grid) {
   color: var(--muted);
   background: var(--surface-2);
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .vault-tag:hover {
@@ -3264,8 +3308,10 @@ main:has(.vault-grid) {
 
 .vault-cell-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  flex-wrap: nowrap;
+  align-items: center;
+  height: 1.5rem;
+  overflow: hidden;
   gap: var(--s-3);
   margin-top: var(--s-1);
 }
@@ -3302,6 +3348,8 @@ main:has(.vault-grid) {
 .vault-file {
   margin: 0;
   padding: var(--s-4);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
 }
 
 .vault-file-head {
@@ -3401,6 +3449,18 @@ dialog.vault-viewer video {
   object-fit: contain;
 }
 
+.vault-viewer-stage img {
+  cursor: zoom-in;
+}
+
+.vault-viewer-near img {
+  cursor: grab;
+}
+
+.vault-viewer-near:active img {
+  cursor: grabbing;
+}
+
 .vault-viewer-caption {
   font-size: var(--t-small);
   text-align: center;
@@ -3414,7 +3474,14 @@ dialog.vault-viewer video {
   opacity: 0.72;
 }
 
-.vault-viewer-actions a.btn {
+.vault-viewer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  justify-content: center;
+}
+
+.vault-viewer-actions .btn {
   background: rgba(255, 255, 255, 0.14);
   border-color: rgba(255, 255, 255, 0.25);
   border-radius: 999px;
@@ -3424,8 +3491,61 @@ dialog.vault-viewer video {
   box-shadow: none;
 }
 
-.vault-viewer-actions a.btn:hover {
+.vault-viewer-actions .btn:hover {
   background: rgba(255, 255, 255, 0.24);
+}
+
+dialog.vault-edit-dialog {
+  width: min(32rem, calc(100vw - 2 * var(--s-4)));
+  max-width: calc(100vw - 2 * var(--s-4));
+  max-height: calc(100dvh - 2 * var(--s-4));
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+}
+
+dialog.vault-edit-dialog::backdrop {
+  background: rgba(6, 8, 12, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.vault-edit-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin-bottom: var(--s-2);
+}
+
+.vault-edit-dialog-head h2 {
+  margin: 0;
+  font-size: var(--t-h2);
+  overflow-wrap: anywhere;
+}
+
+dialog.vault-edit-dialog .vault-inline-form {
+  max-width: none;
+}
+
+.vault-dialog-sep {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: var(--s-4) 0 var(--s-3);
+}
+
+.vault-edit-delete-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin: 0;
 }
 
 .vault-viewer-close,
@@ -3472,7 +3592,32 @@ dialog.vault-viewer video {
   margin-right: var(--s-2);
 }
 
+@media (max-width: 48rem), (pointer: coarse) {
+  .vault-cell-actions {
+    height: 2.75rem;
+  }
+
+  .vault-cell-actions a {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
 @media (max-width: 40rem) {
+  .vault-cell .vault-caption {
+    padding: var(--s-2);
+  }
+
+  .vault-cell-actions {
+    justify-content: space-between;
+    gap: 0.25rem;
+  }
+
+  .vault-cell-actions .small {
+    font-size: 0.75rem;
+  }
+
   .vault-toolbar {
     flex-direction: column;
     align-items: stretch;
@@ -3541,7 +3686,8 @@ dialog.vault-viewer video {
   .vault-section,
   .vault-card,
   .empty,
-  dialog.vault-viewer {
+  dialog.vault-viewer,
+  dialog.vault-edit-dialog {
     display: none !important;
   }
 
@@ -3629,11 +3775,21 @@ dialog.vault-viewer video {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
 }
 
-.vault-album-active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+.vault-album-bar {
+  margin: var(--s-3) 0 var(--s-4);
+  gap: var(--s-2) var(--s-3);
+}
+
+.vault-album-bar .vault-item-edit[open] {
+  width: 100%;
+}
+
+.vault-album-bar .vault-inline-form {
+  margin-top: var(--s-2);
 }
 
 .vault-album-link {

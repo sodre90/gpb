@@ -164,6 +164,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     private var albumItemsLoadJob: Job? = null
     private var albumsSearchJob: Job? = null
     private var vaultSearchJob: Job? = null
+    private var vaultItemsJob: Job? = null
     @Volatile
     private var suppressNextBgAutoLock: Boolean = false
 
@@ -328,7 +329,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     }
 
     private fun forceLocalLogout(message: String?) {
-        listOf(photosSearchJob, photosLoadJob, albumsSearchJob, albumItemsLoadJob, vaultSearchJob)
+        listOf(photosSearchJob, photosLoadJob, albumsSearchJob, albumItemsLoadJob, vaultSearchJob, vaultItemsJob)
             .forEach { it?.cancel() }
         clearVaultInMemory()
         descriptionSearch.reset()
@@ -351,6 +352,10 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     }
 
     fun selectTab(tab: MainTab) {
+        if (tab == MainTab.Vault && _state.value.activeTab == MainTab.Vault && _state.value.vaultSelectedAlbumId != null) {
+            selectVaultAlbum(null)
+            return
+        }
         _state.update { it.copy(activeTab = tab) }
         when (tab) {
             MainTab.Photos -> if (_state.value.photos.isEmpty()) refreshPhotos(reset = true)
@@ -1201,12 +1206,19 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     private fun clearVaultInMemory() {
         vaultCountdownJob?.cancel()
         vaultCountdownJob = null
+        vaultSearchJob?.cancel()
+        vaultSearchJob = null
+        vaultItemsJob?.cancel()
+        vaultItemsJob = null
         app.mediaLoaders.clearVaultMemoryCache()
         _state.update {
             it.copy(
                 vaultItems = emptyList(),
                 vaultAlbums = emptyList(),
                 vaultSelectedAlbumId = null,
+                vaultLoading = false,
+                vaultQuery = "",
+                vaultKindFilter = "all",
                 vaultRemainingSeconds = 0,
                 vaultWarnings = emptyList(),
                 recoveryKeyToShow = null,
@@ -1246,20 +1258,52 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
     }
 
     fun selectVaultAlbum(albumId: String?) {
-        _state.update { it.copy(vaultSelectedAlbumId = albumId) }
+        vaultSearchJob?.cancel()
+        vaultItemsJob?.cancel()
+        _state.update {
+            it.copy(
+                vaultSelectedAlbumId = albumId,
+                vaultItems = emptyList(),
+                vaultLoading = true,
+                vaultQuery = "",
+                vaultKindFilter = "all"
+            )
+        }
         refreshVaultItems()
     }
 
     fun refreshVaultItems() {
+        vaultItemsJob?.cancel()
         val s = _state.value
-        viewModelScope.launch {
-            _state.update { it.copy(vaultLoading = true) }
+        val requestAlbumId = s.vaultSelectedAlbumId
+        _state.update { it.copy(vaultLoading = true) }
+        vaultItemsJob = viewModelScope.launch {
             try {
                 val resp = app.apiClient.vaultItems(
                     query = s.vaultQuery,
                     kind = s.vaultKindFilter,
-                    albumId = s.vaultSelectedAlbumId.orEmpty()
+                    albumId = requestAlbumId.orEmpty()
                 )
+                ensureActive()
+                if (requestAlbumId != null && resp.albums.none { it.id == requestAlbumId }) {
+                    _state.update {
+                        it.copy(
+                            vaultSelectedAlbumId = null,
+                            vaultItems = emptyList(),
+                            vaultAlbums = resp.albums,
+                            vaultQuery = "",
+                            vaultKindFilter = "all",
+                            vaultLoading = true,
+                            vaultRemainingSeconds = resp.remainingSeconds,
+                            vaultStatus = it.vaultStatus?.copy(
+                                unlocked = true,
+                                remainingSeconds = resp.remainingSeconds
+                            )
+                        )
+                    }
+                    refreshVaultItems()
+                    return@launch
+                }
                 _state.update {
                     it.copy(
                         vaultItems = resp.items,
@@ -1273,7 +1317,10 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     )
                 }
                 startVaultCountdown(resp.remainingSeconds)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: GpbApiException) {
+                ensureActive()
                 _state.update { it.copy(vaultLoading = false) }
                 if (e.statusCode == 403) {
                     clearVaultInMemory()
@@ -1282,6 +1329,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     toast(e.message)
                 }
             } catch (e: Throwable) {
+                ensureActive()
                 _state.update { it.copy(vaultLoading = false) }
                 handleException(e, "Could not load vault items.")
             }
@@ -1537,7 +1585,17 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
             try {
                 app.apiClient.deleteVaultAlbum(albumId)
                 if (_state.value.vaultSelectedAlbumId == albumId) {
-                    _state.update { it.copy(vaultSelectedAlbumId = null) }
+                    vaultSearchJob?.cancel()
+                    vaultItemsJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            vaultSelectedAlbumId = null,
+                            vaultItems = emptyList(),
+                            vaultLoading = true,
+                            vaultQuery = "",
+                            vaultKindFilter = "all"
+                        )
+                    }
                 }
                 toast("Vault album deleted. Encrypted items remain in the vault.")
                 refreshVaultItems()

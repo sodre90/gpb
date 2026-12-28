@@ -2086,8 +2086,11 @@ committing to `pool/`.
   forced to `application/octet-stream` with `Content-Disposition: attachment` and
   `Content-Security-Policy: default-src 'none'; sandbox`.
 - **Honest limits (containment, not theatre).** (1) While unlocked, the root seed sits in RAM
-  (held in an `mmap`/`mlock` + `MADV_DONTDUMP` page as defense-in-depth, though Go's heap
-  copies during transient HPKE calls cannot be guaranteed zeroed). (2) `index.gpbv` generation
+  (held in an `mmap`/`mlock` + `MADV_DONTDUMP` page as defense-in-depth), alongside the session's
+  derived `MLKEM1024-P384` `hpke.PrivateKey` and a bounded 32 MiB RAM-only LRU thumbnail cache on
+  the Go heap. Thumbnail cache entries are explicitly zeroed on eviction, item deletion, and
+  `Session.Lock()`, and the private key reference is dropped on lock, though Go heap copies
+  cannot be guaranteed scrubbed before GC. (2) `index.gpbv` generation
   is authenticated against tampering but not anchored to an external monotonic counter, so an
   attacker with full disk write access can roll back the whole vault directory to an older
   snapshot. (3) `exclusion.key` lives in `/data/vault/` so unattended sync can read it while

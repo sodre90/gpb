@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
@@ -40,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AttachFile
@@ -131,6 +134,7 @@ fun VaultScreen(
     selectedAlbumId: String?,
     warnings: List<String>,
     recoveryKeyToShow: String?,
+    gridState: LazyGridState,
     vaultImageLoader: ImageLoader,
     resolveUrl: (String) -> String,
     onRefresh: () -> Unit,
@@ -202,6 +206,7 @@ fun VaultScreen(
                 query = query,
                 selectedAlbumId = selectedAlbumId,
                 warnings = warnings,
+                gridState = gridState,
                 vaultImageLoader = vaultImageLoader,
                 resolveUrl = resolveUrl,
                 onRefresh = onRefresh,
@@ -739,6 +744,7 @@ private fun VaultUnlockedContent(
     query: String,
     selectedAlbumId: String?,
     warnings: List<String>,
+    gridState: LazyGridState,
     vaultImageLoader: ImageLoader,
     resolveUrl: (String) -> String,
     onRefresh: () -> Unit,
@@ -773,6 +779,10 @@ private fun VaultUnlockedContent(
     var showDownloadPlaintextWarning by remember { mutableStateOf<List<ApiVaultItem>?>(null) }
 
     val activeAlbum = albums.firstOrNull { it.id == selectedAlbumId }
+    var albumMenuOpen by remember(activeAlbum?.id) { mutableStateOf(false) }
+
+    BackHandler(enabled = selectionMode) { selectedIds = emptySet() }
+    BackHandler(enabled = !selectionMode && activeAlbum != null) { onSelectAlbum(null) }
 
     Scaffold(
         topBar = {
@@ -802,9 +812,71 @@ private fun VaultUnlockedContent(
                         }
                     }
                 )
+            } else if (activeAlbum != null) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { onSelectAlbum(null) }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to vault")
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = activeAlbum.name,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    actions = {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Text(
+                                text = formatCountdown(remainingSeconds),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        IconButton(onClick = onLock) {
+                            Icon(Icons.Rounded.Lock, contentDescription = "Lock vault")
+                        }
+                        Box {
+                            IconButton(onClick = { albumMenuOpen = true }) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "Album options")
+                            }
+                            DropdownMenu(expanded = albumMenuOpen, onDismissRequest = { albumMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Rename album") },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                    onClick = {
+                                        albumMenuOpen = false
+                                        albumToRename = activeAlbum
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete album", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        albumMenuOpen = false
+                                        albumToDelete = activeAlbum
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
             } else {
                 TopAppBar(
-                    title = { Text(activeAlbum?.name ?: "Vault", fontWeight = FontWeight.SemiBold) },
+                    title = { Text("Vault", fontWeight = FontWeight.SemiBold) },
                     actions = {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -836,6 +908,7 @@ private fun VaultUnlockedContent(
         }
     ) { padding ->
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(3),
             modifier = Modifier
                 .fillMaxSize()
@@ -866,65 +939,65 @@ private fun VaultUnlockedContent(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    if (activeAlbum == null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${items.size} item${if (items.size == 1) "" else "s"} · Decrypted thumbnails in RAM only",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(onClick = { showCreateAlbum = true }) {
+                                Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("New Album")
+                            }
+                        }
+
+                        if (albums.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(albums, key = { it.id }) { album ->
+                                    VaultAlbumChipCard(
+                                        album = album,
+                                        vaultImageLoader = vaultImageLoader,
+                                        resolveUrl = resolveUrl,
+                                        onClick = { onSelectAlbum(album.id) },
+                                        onRename = { albumToRename = album },
+                                        onDelete = { albumToDelete = album },
+                                        onDownload = { albumToDownload = album }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                         Text(
                             text = "${items.size} item${if (items.size == 1) "" else "s"} · Decrypted thumbnails in RAM only",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        TextButton(onClick = { showCreateAlbum = true }) {
-                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("New Album")
-                        }
-                    }
 
-                    if (albums.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            item {
-                                FilterChip(
-                                    selected = selectedAlbumId == null,
-                                    onClick = { onSelectAlbum(null) },
-                                    label = { Text("All Vault") }
-                                )
-                            }
-                            items(albums, key = { it.id }) { album ->
-                                VaultAlbumChipCard(
-                                    album = album,
-                                    selected = selectedAlbumId == album.id,
-                                    vaultImageLoader = vaultImageLoader,
-                                    resolveUrl = resolveUrl,
-                                    onClick = { onSelectAlbum(if (selectedAlbumId == album.id) null else album.id) },
-                                    onRename = { albumToRename = album },
-                                    onDelete = { albumToDelete = album },
-                                    onDownload = { albumToDownload = album }
-                                )
-                            }
-                        }
-                    }
-
-                    if (activeAlbum != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = { albumToDownload = activeAlbum },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Save album")
-                            }
-                            OutlinedButton(
-                                onClick = { onDownloadAlbumZip(activeAlbum) },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(".zip")
+                        if (activeAlbum.itemCount > 0 || items.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = { albumToDownload = activeAlbum },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Save album")
+                                }
+                                OutlinedButton(
+                                    onClick = { onDownloadAlbumZip(activeAlbum) },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(".zip")
+                                }
                             }
                         }
                     }
@@ -976,7 +1049,11 @@ private fun VaultUnlockedContent(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "No encrypted items match this view.",
+                            text = if (activeAlbum != null && query.isBlank() && kindFilter == "all") {
+                                "This vault album is empty. Tap Upload to Vault to add items."
+                            } else {
+                                "No encrypted items match this view."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1285,7 +1362,6 @@ private fun VaultUploadSheet(
 @Composable
 private fun VaultAlbumChipCard(
     album: ApiVaultAlbum,
-    selected: Boolean,
     vaultImageLoader: ImageLoader,
     resolveUrl: (String) -> String,
     onClick: () -> Unit,
@@ -1304,10 +1380,7 @@ private fun VaultAlbumChipCard(
     ) {
         Row(
             modifier = Modifier
-                .background(
-                    if (selected) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surface
-                )
+                .background(MaterialTheme.colorScheme.surface)
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)

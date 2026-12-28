@@ -63,6 +63,7 @@ func (s *Server) handleVaultThumb(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "thumbnail unavailable", http.StatusInternalServerError)
 		return
 	}
+	defer clear(thumb)
 	if len(thumb) == 0 {
 		http.NotFound(w, r)
 		return

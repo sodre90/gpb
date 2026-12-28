@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"gpb/internal/auth"
@@ -86,6 +87,9 @@ type Deps struct {
 
 type Server struct {
 	cfg           config.Config
+	vaultCfgMu    sync.Mutex
+	vaultCfgInfo  os.FileInfo
+	vaultCfg      config.Config
 	auth          GoogleSession
 	reauth        LoginBrowser
 	store         *store.Store
@@ -220,6 +224,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /review/link", s.requireSession(http.HandlerFunc(s.handleReviewLinkCopies)))
 
 	mux.Handle("GET /vault", s.requireSession(http.HandlerFunc(s.handleVault)))
+	mux.Handle("GET /vault/cells", s.requireSessionForFragment(http.HandlerFunc(s.handleVaultCells)))
 	mux.Handle("POST /vault/init", s.requireSession(http.HandlerFunc(s.handleVaultInit)))
 	mux.Handle("POST /vault/unlock", s.requireSession(http.HandlerFunc(s.handleVaultUnlock)))
 	mux.Handle("POST /vault/lock", s.requireSession(http.HandlerFunc(s.handleVaultLock)))
@@ -233,6 +238,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /vault/verify", s.requireSession(http.HandlerFunc(s.handleVaultVerify)))
 	mux.Handle("GET /vault/thumb/{id}", s.requireSession(http.HandlerFunc(s.handleVaultThumb)))
 	mux.Handle("GET /vault/file/{id}", s.requireSession(http.HandlerFunc(s.handleVaultFile)))
+	mux.Handle("GET /vault/item/{id}/edit", s.requireSession(http.HandlerFunc(s.handleVaultItemEdit)))
 	mux.Handle("POST /vault/item/{id}/meta", s.requireSession(http.HandlerFunc(s.handleVaultItemMeta)))
 	mux.Handle("POST /vault/item/{id}/delete", s.requireSession(http.HandlerFunc(s.handleVaultItemDelete)))
 	mux.Handle("POST /vault/albums", s.requireSession(http.HandlerFunc(s.handleVaultAlbumCreate)))

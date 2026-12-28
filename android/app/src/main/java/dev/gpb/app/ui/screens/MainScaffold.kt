@@ -65,15 +65,19 @@ fun MainScaffold(
     val photosGridState = key(state.photosKind, state.photosShown) { rememberLazyGridState() }
     val matchesGridState = key(description.phrase, description.kind) { rememberLazyGridState() }
     val albumGridState = key(state.activeAlbum?.id) { rememberLazyGridState() }
+    val vaultGridState = key(state.vaultSelectedAlbumId) { rememberLazyGridState() }
     val peopleGridState = key(people.showHidden) { rememberLazyGridState() }
     // Each person layer keeps its own scroll position, the same person twice over included.
     val personScreens = rememberSaveableStateHolder()
     ForgetClosedScreens(personScreens, openIds = layers.filterIsInstance<PersonLayer>().map { it.id })
 
-    LaunchedEffect(vaultUnlocked) {
-        if (!vaultUnlocked) {
+    LaunchedEffect(vaultUnlocked, state.vaultItems.isEmpty()) {
+        if (!vaultUnlocked || state.vaultItems.isEmpty()) {
             vaultViewerIndex = null
         }
+    }
+    LaunchedEffect(state.vaultSelectedAlbumId) {
+        vaultViewerIndex = null
     }
 
     var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -334,6 +338,7 @@ fun MainScaffold(
                     selectedAlbumId = state.vaultSelectedAlbumId,
                     warnings = state.vaultWarnings,
                     recoveryKeyToShow = state.recoveryKeyToShow,
+                    gridState = vaultGridState,
                     vaultImageLoader = app.mediaLoaders.vaultLoader,
                     resolveUrl = { app.apiClient.resolveUrl(it) },
                     onRefresh = { viewModel.refreshVaultStatus() },

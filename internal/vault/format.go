@@ -286,11 +286,7 @@ func readBlobHeader(r io.Reader) (*BlobHeader, error) {
 	return h, nil
 }
 
-func decapsulateFileKey(rootSeed []byte, h *BlobHeader) ([]byte, error) {
-	priv, err := hpke.MLKEM1024P384().NewPrivateKey(rootSeed)
-	if err != nil {
-		return nil, err
-	}
+func decapsulateFileKeyWithPriv(priv hpke.PrivateKey, h *BlobHeader) ([]byte, error) {
 	recip, err := hpke.NewRecipient(h.Enc, priv, hpke.HKDFSHA512(), hpke.ExportOnly(), blobHPKEInfo(h.VaultID, h.ItemID))
 	if err != nil {
 		return nil, fmt.Errorf("%w: hpke decapsulate failed", ErrCorruptBlob)
@@ -300,6 +296,14 @@ func decapsulateFileKey(rootSeed []byte, h *BlobHeader) ([]byte, error) {
 		return nil, err
 	}
 	return fileKey, nil
+}
+
+func decapsulateFileKey(rootSeed []byte, h *BlobHeader) ([]byte, error) {
+	priv, err := hpke.MLKEM1024P384().NewPrivateKey(rootSeed)
+	if err != nil {
+		return nil, err
+	}
+	return decapsulateFileKeyWithPriv(priv, h)
 }
 
 func openMetaBox(fileKey []byte, h *BlobHeader, ct []byte) (*BlobMeta, error) {

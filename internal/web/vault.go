@@ -12,13 +12,16 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"gpb/internal/config"
 	"gpb/internal/engine"
+	"gpb/internal/store"
 	"gpb/internal/vault"
 )
 
@@ -48,17 +51,72 @@ type vaultView struct {
 	ItemCount        int
 	Warnings         []string
 
-	Query        string
-	Kind         string
-	Tag          string
-	AlbumID      string
-	AlbumName    string
-	Albums       []vaultAlbumView
-	AvailableTag []string
-	Media        []vaultItemView
-	Files        []vaultItemView
+	Query         string
+	Kind          string
+	Tag           string
+	AlbumID       string
+	ActiveAlbum   *vaultAlbumView
+	Albums        []vaultAlbumView
+	AvailableTag  []string
+	MediaCells    []vaultMediaCellData
+	MediaTotal    int
+	MediaPage     int
+	MediaPages    int
+	MediaPrevPage int
+	MediaNextPage int
+	MediaTimeline timeline
+	Files         []vaultItemView
+	FileTotal     int
+	FilePage      int
+	FilePages     int
+	FilePrevPage  int
+	FileNextPage  int
+	EditItem      *vaultItemView
 
 	VerifyReport *vaultVerifyView
+}
+
+type vaultMediaCellData struct {
+	Item        vaultItemView
+	ReturnAlbum string
+}
+
+type vaultMediaCellsFragment struct {
+	Cells []vaultMediaCellData
+}
+
+func (v vaultView) MediaPageLink(p int) string {
+	return v.pageLink(p, v.FilePage)
+}
+
+func (v vaultView) FilePageLink(p int) string {
+	return v.pageLink(v.MediaPage, p)
+}
+
+func (v vaultView) pageLink(mediaPage, filePage int) string {
+	vals := url.Values{}
+	if v.AlbumID != "" {
+		vals.Set("album", v.AlbumID)
+	}
+	if v.Kind != "" && v.Kind != "all" {
+		vals.Set("kind", v.Kind)
+	}
+	if v.Query != "" {
+		vals.Set("q", v.Query)
+	}
+	if v.Tag != "" {
+		vals.Set("tag", v.Tag)
+	}
+	if mediaPage > 1 {
+		vals.Set("page", strconv.Itoa(mediaPage))
+	}
+	if filePage > 1 {
+		vals.Set("fpage", strconv.Itoa(filePage))
+	}
+	if encoded := vals.Encode(); encoded != "" {
+		return "/vault?" + encoded
+	}
+	return "/vault"
 }
 
 type vaultAlbumView struct {
@@ -78,10 +136,11 @@ type vaultItemView struct {
 	AddedLabel string
 	DateLabel  string
 	Notes      string
-	Tags       []string
-	TagsCSV    string
-	AlbumIDs   []string
-	HasThumb   bool
+	Tags        []string
+	TagsCSV     string
+	AlbumIDs    []string
+	AlbumIDsCSV string
+	HasThumb    bool
 	IsPhoto    bool
 	IsVideo    bool
 	FromLib    bool
@@ -96,10 +155,36 @@ type vaultVerifyView struct {
 }
 
 func (s *Server) vaultConfig() config.Config {
+	cfgPath := filepath.Join(s.cfg.DataDir(), "config.toml")
+	info, statErr := os.Stat(cfgPath)
+	if statErr == nil {
+		s.vaultCfgMu.Lock()
+		if s.vaultCfgInfo != nil &&
+			os.SameFile(s.vaultCfgInfo, info) &&
+			s.vaultCfgInfo.ModTime().Equal(info.ModTime()) &&
+			s.vaultCfgInfo.Size() == info.Size() {
+			cfg := s.vaultCfg
+			s.vaultCfgMu.Unlock()
+			return cfg
+		}
+		s.vaultCfgMu.Unlock()
+	}
+
 	cfg, err := config.Load(s.cfg.DataDir())
 	if err != nil {
 		log.Printf("web: re-reading the config for the vault: %v", err)
 		return s.cfg
+	}
+	if statErr == nil {
+		if afterInfo, afterErr := os.Stat(cfgPath); afterErr == nil &&
+			os.SameFile(info, afterInfo) &&
+			info.ModTime().Equal(afterInfo.ModTime()) &&
+			info.Size() == afterInfo.Size() {
+			s.vaultCfgMu.Lock()
+			s.vaultCfgInfo = afterInfo
+			s.vaultCfg = cfg
+			s.vaultCfgMu.Unlock()
+		}
 	}
 	return cfg
 }
@@ -202,7 +287,7 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 		RecoverOpen:   recoverOpen,
 	}
 
-	if !s.vaultTransportAllowed(r) {
+	if !s.vaultTransportAllowedWithConfig(r, cfg) {
 		view.State = "blocked"
 		data.Data = view
 		render(w, code, "vault", data)
@@ -210,26 +295,20 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 	}
 
 	v, _, guard := engine.VaultFor(cfg)
-	st, err := v.Status()
-	if err != nil {
-		log.Printf("web: reading vault status: %v", err)
-		view.State = "locked"
-		data.Error = "The vault status could not be read: " + err.Error()
-		data.Data = view
-		render(w, http.StatusInternalServerError, "vault", data)
-		return
-	}
-
-	view.BlobCount = st.BlobCount
-	view.InboxCount = st.InboxCount
-	view.QuarantineCnt = st.QuarantineCount
-	if len(st.VaultID) > 12 {
-		view.VaultIDShort = st.VaultID[:12]
-	} else {
-		view.VaultIDShort = st.VaultID
-	}
-
-	if !st.Initialized {
+	if !v.Initialized() {
+		st, err := v.Status()
+		if err != nil {
+			log.Printf("web: reading vault status: %v", err)
+			view.State = "locked"
+			data.Error = "The vault status could not be read: " + err.Error()
+			data.Data = view
+			render(w, http.StatusInternalServerError, "vault", data)
+			return
+		}
+		view.BlobCount = st.BlobCount
+		view.InboxCount = st.InboxCount
+		view.QuarantineCnt = st.QuarantineCount
+		view.VaultIDShort = shortenVaultID(st.VaultID)
 		if st.HeaderMissing {
 			view.State = "missing_header"
 		} else {
@@ -240,18 +319,41 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 		return
 	}
 
-	if msg, lockedOut := s.vaultLockoutMessage(guard); lockedOut {
-		view.LockoutMessage = msg
-	}
-
 	sess, recoveryKey, expiresAt, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
 	if !unlocked {
+		st, err := v.Status()
+		if err != nil {
+			log.Printf("web: reading vault status: %v", err)
+			view.State = "locked"
+			data.Error = "The vault status could not be read: " + err.Error()
+			data.Data = view
+			render(w, http.StatusInternalServerError, "vault", data)
+			return
+		}
+		view.BlobCount = st.BlobCount
+		view.InboxCount = st.InboxCount
+		view.QuarantineCnt = st.QuarantineCount
+		view.VaultIDShort = shortenVaultID(st.VaultID)
+		if !st.Initialized {
+			if st.HeaderMissing {
+				view.State = "missing_header"
+			} else {
+				view.State = "uninitialized"
+			}
+			data.Data = view
+			render(w, code, "vault", data)
+			return
+		}
+		if msg, lockedOut := s.vaultLockoutMessage(guard); lockedOut {
+			view.LockoutMessage = msg
+		}
 		view.State = "locked"
 		data.Data = view
 		render(w, code, "vault", data)
 		return
 	}
 
+	view.VaultIDShort = shortenVaultID(sess.VaultID())
 	view.State = "unlocked"
 	view.RecoveryKey = recoveryKey
 	now := s.vaultSessions.now()
@@ -293,7 +395,6 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 	view.Kind = normalizeVaultKindFilter(r.URL.Query().Get("kind"))
 	view.Tag = strings.TrimSpace(r.URL.Query().Get("tag"))
 	view.AlbumID = strings.TrimSpace(r.URL.Query().Get("album"))
-	view.AvailableTag = collectVaultTags(entries)
 
 	vaultAlbums, albumsErr := sess.ListAlbums()
 	if albumsErr != nil {
@@ -301,9 +402,8 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 	}
 	albumCounts := make(map[string]int, len(vaultAlbums))
 	albumCovers := make(map[string]string, len(vaultAlbums))
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].AddedAt.After(entries[j].AddedAt)
-	})
+	sortVaultEntriesByAdded(entries)
+	var tagSource []vault.Entry
 	for _, e := range entries {
 		for _, aid := range e.AlbumIDs {
 			albumCounts[aid]++
@@ -311,38 +411,234 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 				albumCovers[aid] = e.ID
 			}
 		}
+		if view.AlbumID == "" || containsString(e.AlbumIDs, view.AlbumID) {
+			tagSource = append(tagSource, e)
+		}
 	}
+	view.AvailableTag = collectVaultTags(tagSource)
 	for _, a := range vaultAlbums {
 		active := view.AlbumID != "" && a.ID == view.AlbumID
-		if active {
-			view.AlbumName = a.Name
-		}
-		view.Albums = append(view.Albums, vaultAlbumView{
+		av := vaultAlbumView{
 			ID:        a.ID,
 			Name:      a.Name,
 			ItemCount: albumCounts[a.ID],
 			CoverID:   albumCovers[a.ID],
 			Active:    active,
-		})
+		}
+		if active {
+			avCopy := av
+			view.ActiveAlbum = &avCopy
+			data.Title = a.Name
+		}
+		view.Albums = append(view.Albums, av)
 	}
 
-	for _, e := range entries {
-		if view.AlbumID != "" && !containsString(e.AlbumIDs, view.AlbumID) {
-			continue
+	if view.AlbumID == "" || view.ActiveAlbum != nil {
+		filteredMedia, filteredFiles := filterVaultMediaAndFiles(entries, view.AlbumID, view.Query, view.Kind, view.Tag)
+
+		mediaTotal := len(filteredMedia)
+		mediaPages := pagesFor(mediaTotal)
+		mediaPage := min(pageNumber(r), mediaPages)
+		mediaStart := (mediaPage - 1) * pageSize
+		mediaEnd := min(mediaStart+pageSize, mediaTotal)
+
+		view.MediaTotal = mediaTotal
+		view.MediaPage = mediaPage
+		view.MediaPages = mediaPages
+		view.MediaPrevPage = max(1, mediaPage-1)
+		view.MediaNextPage = min(mediaPages, mediaPage+1)
+
+		if mediaTotal > 0 {
+			tl, tlErr := timelineFor(vaultCellsURL(view.AlbumID, view.Query, view.Kind, view.Tag), vaultMediaMonths(filteredMedia), mediaTotal, mediaPage)
+			if tlErr != nil {
+				log.Printf("web: building vault timeline metadata: %v", tlErr)
+			} else {
+				view.MediaTimeline = tl
+			}
 		}
-		if !matchesVaultFilter(e, view.Query, view.Kind, view.Tag) {
-			continue
+
+		returnAlbum := ""
+		if view.ActiveAlbum != nil {
+			returnAlbum = view.AlbumID
 		}
-		iv := vaultItemViewFor(e)
-		if e.Kind == vault.KindPhoto || e.Kind == vault.KindVideo {
-			view.Media = append(view.Media, iv)
-		} else {
-			view.Files = append(view.Files, iv)
+		view.MediaCells = make([]vaultMediaCellData, 0, mediaEnd-mediaStart)
+		for _, e := range filteredMedia[mediaStart:mediaEnd] {
+			view.MediaCells = append(view.MediaCells, vaultMediaCellData{
+				Item:        vaultItemViewFor(e),
+				ReturnAlbum: returnAlbum,
+			})
+		}
+
+		fileTotal := len(filteredFiles)
+		filePages := pagesFor(fileTotal)
+		filePage := min(filePageNumber(r), filePages)
+		fileStart := (filePage - 1) * pageSize
+		fileEnd := min(fileStart+pageSize, fileTotal)
+
+		view.FileTotal = fileTotal
+		view.FilePage = filePage
+		view.FilePages = filePages
+		view.FilePrevPage = max(1, filePage-1)
+		view.FileNextPage = min(filePages, filePage+1)
+
+		view.Files = make([]vaultItemView, 0, fileEnd-fileStart)
+		for _, e := range filteredFiles[fileStart:fileEnd] {
+			view.Files = append(view.Files, vaultItemViewFor(e))
 		}
 	}
 
 	data.Data = view
 	render(w, code, "vault", data)
+}
+
+func (s *Server) handleVaultCells(w http.ResponseWriter, r *http.Request) {
+	setVaultNoStoreHeaders(w)
+	cfg := s.vaultConfig()
+	if !s.vaultTransportAllowedWithConfig(r, cfg) {
+		http.Error(w, "vault access requires HTTPS or direct loopback", http.StatusForbidden)
+		return
+	}
+
+	sess, _, expiresAt, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		http.Error(w, "vault is locked", http.StatusForbidden)
+		return
+	}
+	rem := max(expiresAt.Sub(s.vaultSessions.now()), 0)
+	w.Header().Set("X-Vault-Remaining", strconv.Itoa(int(rem.Seconds())))
+
+	offset, limit := cellsWindow(r)
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	kind := normalizeVaultKindFilter(r.URL.Query().Get("kind"))
+	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+	albumID := strings.TrimSpace(r.URL.Query().Get("album"))
+
+	returnAlbum := ""
+	if albumID != "" {
+		albums, err := sess.ListAlbums()
+		if err != nil {
+			if errors.Is(err, vault.ErrLocked) {
+				s.vaultSessions.lock(sessionIDFrom(r))
+				http.Error(w, "vault is locked", http.StatusForbidden)
+				return
+			}
+			log.Printf("web: listing vault albums for cells: %v", err)
+			http.Error(w, "vault albums are unavailable", http.StatusInternalServerError)
+			return
+		}
+		found := false
+		for _, a := range albums {
+			if a.ID == albumID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		returnAlbum = albumID
+	}
+
+	entries, err := sess.List()
+	if err != nil {
+		if errors.Is(err, vault.ErrLocked) {
+			s.vaultSessions.lock(sessionIDFrom(r))
+			http.Error(w, "vault is locked", http.StatusForbidden)
+			return
+		}
+		log.Printf("web: listing vault entries for cells: %v", err)
+		http.Error(w, "vault items are unavailable", http.StatusInternalServerError)
+		return
+	}
+
+	filteredMedia, _ := filterVaultMediaAndFiles(entries, albumID, q, kind, tag)
+	start := min(offset, len(filteredMedia))
+	end := min(start+limit, len(filteredMedia))
+	fragment := vaultMediaCellsFragment{Cells: make([]vaultMediaCellData, 0, end-start)}
+	for _, e := range filteredMedia[start:end] {
+		fragment.Cells = append(fragment.Cells, vaultMediaCellData{
+			Item:        vaultItemViewFor(e),
+			ReturnAlbum: returnAlbum,
+		})
+	}
+	writeFragment(w, "vault", "vault-media-cells", fragment)
+}
+
+func (s *Server) handleVaultItemEdit(w http.ResponseWriter, r *http.Request) {
+	setVaultNoStoreHeaders(w)
+	cfg := s.vaultConfig()
+	if !s.vaultTransportAllowedWithConfig(r, cfg) {
+		s.renderVault(w, r, http.StatusForbidden,
+			"The vault cannot be unlocked or modified over plain HTTP from another device. Enable HTTPS on the Settings page or use a local loopback connection.",
+			"", nil, false)
+		return
+	}
+
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		http.Redirect(w, r, "/vault", http.StatusSeeOther)
+		return
+	}
+
+	id := r.PathValue("id")
+	entry, err := sess.Get(id)
+	if err != nil {
+		if errors.Is(err, vault.ErrItemNotFound) || errors.Is(err, vault.ErrInvalidID) {
+			http.NotFound(w, r)
+			return
+		}
+		if errors.Is(err, vault.ErrLocked) {
+			s.vaultSessions.lock(sessionIDFrom(r))
+			http.Redirect(w, r, "/vault", http.StatusSeeOther)
+			return
+		}
+		log.Printf("web: reading vault item %s for edit: %v", id, err)
+		data := s.page(r, "Vault")
+		data.Error = "The item could not be loaded: " + err.Error()
+		data.Data = vaultView{State: "unlocked", VaultDir: cfg.VaultDir(), AutoLockLabel: humanDuration(s.vaultAutoLock(cfg))}
+		render(w, http.StatusInternalServerError, "vault", data)
+		return
+	}
+
+	vaultAlbums, albumsErr := sess.ListAlbums()
+	if albumsErr != nil {
+		if errors.Is(albumsErr, vault.ErrLocked) {
+			s.vaultSessions.lock(sessionIDFrom(r))
+			http.Redirect(w, r, "/vault", http.StatusSeeOther)
+			return
+		}
+		log.Printf("web: listing vault albums for edit page: %v", albumsErr)
+	}
+
+	returnAlbum := strings.TrimSpace(r.URL.Query().Get("return_album"))
+	iv := vaultItemViewFor(entry)
+	view := vaultView{
+		State:         "edit",
+		VaultDir:      cfg.VaultDir(),
+		VaultIDShort:  shortenVaultID(sess.VaultID()),
+		AutoLockLabel: humanDuration(s.vaultAutoLock(cfg)),
+		EditItem:      &iv,
+	}
+	for _, a := range vaultAlbums {
+		active := returnAlbum != "" && a.ID == returnAlbum
+		av := vaultAlbumView{
+			ID:     a.ID,
+			Name:   a.Name,
+			Active: active,
+		}
+		if active {
+			avCopy := av
+			view.AlbumID = a.ID
+			view.ActiveAlbum = &avCopy
+		}
+		view.Albums = append(view.Albums, av)
+	}
+
+	data := s.page(r, "Edit "+iv.Filename)
+	data.Data = view
+	render(w, http.StatusOK, "vault", data)
 }
 
 func (s *Server) requireVaultTransport(w http.ResponseWriter, r *http.Request) bool {
@@ -735,6 +1031,7 @@ func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
 		redirectVault(w, r, "notice", fmt.Sprintf("Encrypted and added %s to the vault, and your session has now auto-locked.", quantity(count, "file")))
 		return
 	}
+	returnAlbum := strings.TrimSpace(r.URL.Query().Get("return_album"))
 	var notice string
 	switch len(folderAlbums) {
 	case 0:
@@ -744,7 +1041,7 @@ func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
 	default:
 		notice = fmt.Sprintf("Encrypted and added %s to the vault across %s.", quantity(count, "file"), quantity(len(folderAlbums), "folder album"))
 	}
-	redirectVault(w, r, "notice", notice)
+	redirectVaultWithAlbum(w, r, sess, returnAlbum, "notice", notice)
 }
 
 func (s *Server) handleVaultItemMeta(w http.ResponseWriter, r *http.Request) {
@@ -790,7 +1087,7 @@ func (s *Server) handleVaultItemMeta(w http.ResponseWriter, r *http.Request) {
 		s.renderVault(w, r, http.StatusInternalServerError, "The item details could not be updated: "+err.Error(), "", nil, false)
 		return
 	}
-	redirectVault(w, r, "notice", "Item details updated.")
+	redirectVaultWithAlbum(w, r, sess, strings.TrimSpace(r.FormValue("return_album")), "notice", "Item details updated.")
 }
 
 func (s *Server) handleVaultAlbumCreate(w http.ResponseWriter, r *http.Request) {
@@ -807,12 +1104,12 @@ func (s *Server) handleVaultAlbumCreate(w http.ResponseWriter, r *http.Request) 
 		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
 		return
 	}
-	album, err := sess.CreateAlbum(r.FormValue("name"))
+	_, err := sess.CreateAlbum(r.FormValue("name"))
 	if err != nil {
 		s.renderVault(w, r, http.StatusBadRequest, "Could not create vault album: "+err.Error(), "", nil, false)
 		return
 	}
-	redirectVault(w, r, "notice", fmt.Sprintf("Created vault album %q.", album.Name))
+	redirectVault(w, r, "notice", "Vault album created.")
 }
 
 func (s *Server) handleVaultAlbumRename(w http.ResponseWriter, r *http.Request) {
@@ -838,7 +1135,7 @@ func (s *Server) handleVaultAlbumRename(w http.ResponseWriter, r *http.Request) 
 		s.renderVault(w, r, http.StatusBadRequest, "Could not rename vault album: "+err.Error(), "", nil, false)
 		return
 	}
-	http.Redirect(w, r, "/vault?"+url.Values{"album": {album.ID}, "notice": {fmt.Sprintf("Renamed vault album to %q.", album.Name)}}.Encode(), http.StatusSeeOther)
+	redirectVaultWithAlbum(w, r, sess, album.ID, "notice", "Vault album renamed.")
 }
 
 func (s *Server) handleVaultAlbumDelete(w http.ResponseWriter, r *http.Request) {
@@ -900,17 +1197,18 @@ func (s *Server) handleVaultItemDelete(w http.ResponseWriter, r *http.Request) {
 		s.renderVault(w, r, http.StatusInternalServerError, "The item could not be deleted: "+err.Error(), "", nil, false)
 		return
 	}
+	returnAlbum := strings.TrimSpace(r.FormValue("return_album"))
 	if unexclude && (entry.SourceMediaKey != "" || entry.SHA256 != "") {
 		_, exclusions, _ := engine.VaultFor(cfg)
 		if err := exclusions.Remove(entry.SourceMediaKey, entry.SHA256); err != nil {
 			log.Printf("web: removing sync exclusion after deleting vault item %s: %v", id, err)
-			redirectVault(w, r, "notice", "Item permanently deleted from the vault, but removing its sync exclusion failed.")
+			redirectVaultWithAlbum(w, r, sess, returnAlbum, "notice", "Item permanently deleted from the vault, but removing its sync exclusion failed.")
 			return
 		}
-		redirectVault(w, r, "notice", "Item permanently deleted from the vault and its sync exclusion was removed.")
+		redirectVaultWithAlbum(w, r, sess, returnAlbum, "notice", "Item permanently deleted from the vault and its sync exclusion was removed.")
 		return
 	}
-	redirectVault(w, r, "notice", "Item permanently deleted from the vault.")
+	redirectVaultWithAlbum(w, r, sess, returnAlbum, "notice", "Item permanently deleted from the vault.")
 }
 
 type fromLibraryRequest struct {
@@ -1286,27 +1584,125 @@ func matchesVaultFilter(e vault.Entry, q, kind, tag string) bool {
 	return true
 }
 
-func vaultItemViewFor(e vault.Entry) vaultItemView {
-	date := e.CapturedAt
-	if date.IsZero() {
-		date = e.AddedAt
+func shortenVaultID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
 	}
+	return id
+}
+
+func filePageNumber(r *http.Request) int {
+	page, err := strconv.Atoi(r.FormValue("fpage"))
+	if err != nil || page < 1 {
+		return 1
+	}
+	return page
+}
+
+func vaultEntryDate(e vault.Entry) time.Time {
+	if !e.CapturedAt.IsZero() {
+		return e.CapturedAt
+	}
+	return e.AddedAt
+}
+
+func sortVaultEntriesByAdded(entries []vault.Entry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].AddedAt.Equal(entries[j].AddedAt) {
+			return entries[i].AddedAt.After(entries[j].AddedAt)
+		}
+		return entries[i].ID < entries[j].ID
+	})
+}
+
+func sortVaultMedia(entries []vault.Entry) {
+	sort.Slice(entries, func(i, j int) bool {
+		di, dj := vaultEntryDate(entries[i]), vaultEntryDate(entries[j])
+		if !di.Equal(dj) {
+			return di.After(dj)
+		}
+		if !entries[i].AddedAt.Equal(entries[j].AddedAt) {
+			return entries[i].AddedAt.After(entries[j].AddedAt)
+		}
+		return entries[i].ID < entries[j].ID
+	})
+}
+
+func filterVaultMediaAndFiles(entries []vault.Entry, albumID, query, kind, tag string) (media, files []vault.Entry) {
+	for _, e := range entries {
+		if albumID != "" && !containsString(e.AlbumIDs, albumID) {
+			continue
+		}
+		if !matchesVaultFilter(e, query, kind, tag) {
+			continue
+		}
+		if e.Kind == vault.KindPhoto || e.Kind == vault.KindVideo {
+			media = append(media, e)
+		} else {
+			files = append(files, e)
+		}
+	}
+	sortVaultMedia(media)
+	sortVaultEntriesByAdded(files)
+	return media, files
+}
+
+func vaultMediaMonths(media []vault.Entry) []store.MonthCount {
+	var months []store.MonthCount
+	for _, e := range media {
+		d := vaultEntryDate(e)
+		label := ""
+		if !d.IsZero() {
+			label = d.UTC().Format("2006-01")
+		}
+		if len(months) > 0 && months[len(months)-1].Month == label {
+			months[len(months)-1].Count++
+		} else {
+			months = append(months, store.MonthCount{Month: label, Count: 1})
+		}
+	}
+	return months
+}
+
+func vaultCellsURL(albumID, query, kind, tag string) string {
+	vals := url.Values{}
+	if albumID != "" {
+		vals.Set("album", albumID)
+	}
+	if query != "" {
+		vals.Set("q", query)
+	}
+	if kind != "" && kind != "all" {
+		vals.Set("kind", kind)
+	}
+	if tag != "" {
+		vals.Set("tag", tag)
+	}
+	if encoded := vals.Encode(); encoded != "" {
+		return "/vault/cells?" + encoded
+	}
+	return "/vault/cells"
+}
+
+func vaultItemViewFor(e vault.Entry) vaultItemView {
+	date := vaultEntryDate(e)
 	return vaultItemView{
-		ID:         e.ID,
-		Filename:   e.Filename,
-		MIME:       e.MIME,
-		Kind:       e.Kind,
-		SizeLabel:  humanBytes(int64(e.Size)),
-		AddedLabel: humanTime(e.AddedAt),
-		DateLabel:  humanDate(date),
-		Notes:      e.Notes,
-		Tags:       e.Tags,
-		TagsCSV:    strings.Join(e.Tags, ", "),
-		AlbumIDs:   e.AlbumIDs,
-		HasThumb:   e.HasThumb,
-		IsPhoto:    e.Kind == vault.KindPhoto,
-		IsVideo:    e.Kind == vault.KindVideo,
-		FromLib:    e.SourceMediaKey != "",
+		ID:          e.ID,
+		Filename:    e.Filename,
+		MIME:        e.MIME,
+		Kind:        e.Kind,
+		SizeLabel:   humanBytes(int64(e.Size)),
+		AddedLabel:  humanTime(e.AddedAt),
+		DateLabel:   humanDate(date),
+		Notes:       e.Notes,
+		Tags:        e.Tags,
+		TagsCSV:     strings.Join(e.Tags, ", "),
+		AlbumIDs:    e.AlbumIDs,
+		AlbumIDsCSV: strings.Join(e.AlbumIDs, ","),
+		HasThumb:    e.HasThumb,
+		IsPhoto:     e.Kind == vault.KindPhoto,
+		IsVideo:     e.Kind == vault.KindVideo,
+		FromLib:     e.SourceMediaKey != "",
 	}
 }
 
@@ -1327,7 +1723,23 @@ func formatVaultRemaining(d time.Duration) string {
 }
 
 func redirectVault(w http.ResponseWriter, r *http.Request, kind, message string) {
+	setVaultNoStoreHeaders(w)
 	http.Redirect(w, r, "/vault?"+url.Values{kind: {message}}.Encode(), http.StatusSeeOther)
+}
+
+func redirectVaultWithAlbum(w http.ResponseWriter, r *http.Request, sess *vault.Session, returnAlbum, kind, message string) {
+	setVaultNoStoreHeaders(w)
+	if returnAlbum != "" && sess != nil {
+		if albums, err := sess.ListAlbums(); err == nil {
+			for _, a := range albums {
+				if a.ID == returnAlbum {
+					http.Redirect(w, r, "/vault?"+url.Values{"album": {a.ID}, kind: {message}}.Encode(), http.StatusSeeOther)
+					return
+				}
+			}
+		}
+	}
+	redirectVault(w, r, kind, message)
 }
 
 func writeVaultJSON(w http.ResponseWriter, code int, payload any) {

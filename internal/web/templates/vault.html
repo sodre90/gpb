@@ -183,6 +183,56 @@
   {{template "vault-verify-report" .VerifyReport}}
 </section>
 
+{{else if eq .State "edit"}}
+{{$view := .}}
+{{if .ActiveAlbum}}
+<p class="crumbs"><a href="/vault?album={{urlquery .AlbumID}}">← Back to {{.ActiveAlbum.Name}}</a></p>
+{{else}}
+<p class="crumbs"><a href="/vault">← Back to vault</a></p>
+{{end}}
+{{with .EditItem}}
+<section class="card vault-card">
+  <h2>{{.Filename}}</h2>
+  <p class="small muted">{{.DateLabel}} · {{.SizeLabel}}{{if .FromLib}} · from library{{end}}</p>
+  <form method="post" action="/vault/item/{{.ID}}/meta" class="vault-inline-form">
+    {{if $view.ActiveAlbum}}<input type="hidden" name="return_album" value="{{$view.AlbumID}}">{{end}}
+    <label for="vault-edit-page-notes" class="small">Notes</label>
+    <input type="text" id="vault-edit-page-notes" name="notes" value="{{.Notes}}">
+    <label for="vault-edit-page-tags" class="small">Tags</label>
+    <input type="text" id="vault-edit-page-tags" name="tags" value="{{.TagsCSV}}" placeholder="comma-separated">
+    {{if $view.Albums}}
+    <input type="hidden" name="albums_present" value="1">
+    <fieldset class="vault-album-checks">
+      <legend class="small">Albums</legend>
+      {{$item := .}}
+      {{range $view.Albums}}
+      <label class="small vault-album-check">
+        <input type="checkbox" name="album_ids" value="{{.ID}}"{{if has $item.AlbumIDs .ID}} checked{{end}}>
+        {{.Name}}
+      </label>
+      {{end}}
+    </fieldset>
+    {{end}}
+    <div class="actions">
+      <button type="submit" class="primary">Save</button>
+      <a class="btn" href="/vault{{if $view.ActiveAlbum}}?album={{urlquery $view.AlbumID}}{{end}}">Cancel</a>
+    </div>
+  </form>
+  <hr class="vault-dialog-sep">
+  <form method="post" action="/vault/item/{{.ID}}/delete" class="vault-edit-delete-form"
+        data-confirm="Permanently delete {{.Filename}} from the vault? This cannot be undone.">
+    {{if $view.ActiveAlbum}}<input type="hidden" name="return_album" value="{{$view.AlbumID}}">{{end}}
+    {{if .FromLib}}
+    <label class="small vault-unexclude">
+      <input type="checkbox" name="unexclude" value="1">
+      Allow re-sync
+    </label>
+    {{end}}
+    <button type="submit" class="btn-link small error">Delete permanently</button>
+  </form>
+</section>
+{{end}}
+
 {{else if eq .State "unlocked"}}
 {{with .RecoveryKey}}
 <section class="card vault-recovery vault-recovery-card" role="alert">
@@ -210,11 +260,15 @@
 <p class="banner warn" role="status">{{.}}</p>
 {{end}}
 
+{{if or .ActiveAlbum .AlbumID}}
+<p class="crumbs"><a href="/vault">← Back to vault</a></p>
+{{end}}
+
 <section class="card vault-bar">
   <div class="vault-bar-info">
     <p class="state ok">
       Unlocked
-      <span class="small muted">· {{quantity .ItemCount "item"}}</span>
+      <span class="small muted">· {{if .ActiveAlbum}}{{quantity .ActiveAlbum.ItemCount "item"}}{{else}}{{quantity .ItemCount "item"}}{{end}}</span>
     </p>
     <span class="vault-countdown-pill">
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
@@ -228,6 +282,47 @@
   </div>
 </section>
 
+{{if .ActiveAlbum}}
+<div class="actions vault-album-bar">
+  {{if .ActiveAlbum.ItemCount}}
+  <a class="btn" href="/vault/albums/{{.ActiveAlbum.ID}}/download">Download album (.zip)</a>
+  {{end}}
+  <details class="vault-item-edit">
+    <summary class="small">Rename or delete album</summary>
+    <form method="post" action="/vault/albums/{{.ActiveAlbum.ID}}/rename" class="vault-inline-form">
+      <label class="small" for="vault-rename-{{.ActiveAlbum.ID}}">Rename</label>
+      <input type="text" id="vault-rename-{{.ActiveAlbum.ID}}" name="name" value="{{.ActiveAlbum.Name}}" required>
+      <button type="submit">Save</button>
+    </form>
+    <form method="post" action="/vault/albums/{{.ActiveAlbum.ID}}/delete"
+          data-confirm="Delete vault album {{.ActiveAlbum.Name}}? Encrypted items inside it will be kept.">
+      <button type="submit" class="btn-link small error">Delete album</button>
+    </form>
+  </details>
+</div>
+
+{{if or .ActiveAlbum.ItemCount .Query .Tag (ne .Kind "all")}}
+{{template "vault-toolbar" .}}
+{{end}}
+
+{{template "vault-items" .}}
+
+{{template "vault-upload-card" .}}
+
+{{with .VerifyReport}}
+<section class="card vault-card">
+  <h2>Integrity check report</h2>
+  {{template "vault-verify-report" .}}
+</section>
+{{end}}
+
+{{else if .AlbumID}}
+<section class="empty">
+  <p>That vault album could not be found.</p>
+  <p><a href="/vault">Back to vault</a></p>
+</section>
+
+{{else}}
 <section class="card vault-card">
   <div class="vault-albums-head">
     <h2>Vault albums</h2>
@@ -240,10 +335,10 @@
   {{if .Albums}}
   <div class="vault-albums-grid">
     {{range .Albums}}
-    <div class="vault-album-card{{if .Active}} vault-album-active{{end}}">
+    <div class="vault-album-card">
       <a class="vault-album-link" href="/vault?album={{urlquery .ID}}">
         {{if .CoverID}}
-        <img class="vault-album-cover" src="/vault/thumb/{{.CoverID}}" alt="" loading="lazy">
+        <img class="vault-album-cover" src="/vault/thumb/{{.CoverID}}" alt="" loading="lazy" decoding="async">
         {{else}}
         <span class="vault-album-cover vault-album-empty" aria-hidden="true"></span>
         {{end}}
@@ -273,250 +368,15 @@
   {{else}}
   <p class="small muted">No vault albums yet. Group encrypted items into albums without leaking album names to disk.</p>
   {{end}}
-  {{if .AlbumID}}
-  <p class="banner" role="status">
-    Showing album <strong>{{.AlbumName}}</strong>.
-    <a href="/vault/albums/{{.AlbumID}}/download">Download album (.zip)</a> ·
-    <a href="/vault">Show all items</a>
-  </p>
-  {{end}}
 </section>
 
-<section class="card vault-card">
-  <h2>Upload to vault</h2>
-  <p class="muted small">
-    Uploads stream directly into chunked <code>XChaCha20-Poly1305</code> encryption without
-    writing plaintext temporary files to disk.
-  </p>
-  <form method="post" action="/vault/upload" enctype="multipart/form-data" class="vault-form vault-form-wide" data-dropzone-form>
-    <div class="vault-form-row">
-      {{if .Albums}}
-      <p class="vault-field">
-        <label for="vault-upload-album">Album (optional)</label>
-        <select id="vault-upload-album" name="album_id">
-          <option value="">No album</option>
-          {{range .Albums}}
-          <option value="{{.ID}}"{{if .Active}} selected{{end}}>{{.Name}}</option>
-          {{end}}
-        </select>
-      </p>
-      {{end}}
-      <p class="vault-field">
-        <label for="vault-upload-notes">Notes (optional)</label>
-        <input type="text" id="vault-upload-notes" name="notes" placeholder="context for this upload">
-      </p>
-      <p class="vault-field">
-        <label for="vault-upload-tags">Tags (optional, comma-separated)</label>
-        <input type="text" id="vault-upload-tags" name="tags" placeholder="scans, personal">
-      </p>
-    </div>
-    <div class="dropzone" data-dropzone>
-      <input type="file" id="vault-upload-files" name="files" class="dropzone-input" data-dropzone-file-input multiple>
-      <label for="vault-upload-files" class="dropzone-area">
-        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        <span class="dropzone-title">Drop photos, videos, files, or folders here</span>
-        <span class="dropzone-hint">or tap to choose files — folders become vault albums</span>
-      </label>
-      <div class="dropzone-actions">
-        <input type="file" id="vault-upload-dir" name="files" class="dropzone-input" data-dropzone-dir-input webkitdirectory directory multiple>
-        <label for="vault-upload-dir" class="dropzone-folder-btn">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          Choose folder
-        </label>
-        <span class="small muted">Subfolders become albums like “Trip / Day 1”.</span>
-      </div>
-      <ul class="dropzone-list" data-dropzone-list hidden></ul>
-      <div class="dropzone-meta" data-dropzone-meta hidden>
-        <span class="small muted" data-dropzone-summary></span>
-        <button type="button" class="btn-link small" data-dropzone-clear>Clear all</button>
-      </div>
-      <div class="dropzone-progress" data-dropzone-progress hidden>
-        <div class="dropzone-bar"><span data-dropzone-bar-fill></span></div>
-        <p class="small muted" data-dropzone-status aria-live="polite"></p>
-      </div>
-      <p class="banner danger dropzone-error" data-dropzone-error role="alert" hidden></p>
-    </div>
-    <div class="actions">
-      <button type="submit" class="primary" data-loading-text="Encrypting &amp; uploading…">Encrypt and add</button>
-    </div>
-  </form>
-</section>
+{{template "vault-upload-card" .}}
 
 {{if .ItemCount}}
-<div class="vault-toolbar">
-  <nav class="vault-tabs" aria-label="Vault item type">
-    <a class="vault-tab" href="/vault?kind=all{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "all"}} aria-current="true"{{end}}>All</a>
-    <a class="vault-tab" href="/vault?kind=photo{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "photo"}} aria-current="true"{{end}}>Photos</a>
-    <a class="vault-tab" href="/vault?kind=video{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "video"}} aria-current="true"{{end}}>Videos</a>
-    <a class="vault-tab" href="/vault?kind=file{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "file"}} aria-current="true"{{end}}>Files</a>
-  </nav>
-  <form method="get" action="/vault" class="vault-filters" role="search">
-    {{if .AlbumID}}<input type="hidden" name="album" value="{{.AlbumID}}">{{end}}
-    <input type="hidden" name="kind" value="{{.Kind}}">
-    <label class="sr-only" for="vault-filter-q">Search vault</label>
-    <input type="search" id="vault-filter-q" name="q" value="{{.Query}}" placeholder="Filter by filename, note, or tag">
-    {{if .AvailableTag}}
-    <label class="sr-only" for="vault-filter-tag">Tag</label>
-    <select id="vault-filter-tag" name="tag">
-      <option value="">All tags</option>
-      {{range .AvailableTag}}
-      <option value="{{.}}"{{if eq $.Data.Tag .}} selected{{end}}>{{.}}</option>
-      {{end}}
-    </select>
-    {{end}}
-    <button type="submit">Filter</button>
-    {{if or .Query (ne .Kind "all") .Tag}}<a href="/vault{{if .AlbumID}}?album={{urlquery .AlbumID}}{{end}}" class="small">Clear</a>{{end}}
-  </form>
-</div>
+{{template "vault-toolbar" .}}
 {{end}}
 
-{{if .Media}}
-<section class="vault-section">
-  <h2>Photos &amp; videos</h2>
-  <div class="vault-grid" id="vault-grid">
-    {{range .Media}}
-    <figure class="vault-cell" data-id="{{.ID}}" data-filename="{{.Filename}}" data-mime="{{.MIME}}"
-            data-kind="{{.Kind}}" data-size="{{.SizeLabel}}" data-date="{{.DateLabel}}"
-            data-notes="{{.Notes}}" data-tags="{{.TagsCSV}}">
-      <button type="button" class="vault-open" data-vault-open
-              aria-label="Preview {{.Filename}}">
-        {{if .HasThumb}}
-        <img class="vault-thumb" src="/vault/thumb/{{.ID}}" alt="{{.Filename}}" loading="lazy">
-        {{else}}
-        <span class="vault-placeholder" aria-hidden="true">{{if .IsVideo}}▶{{else}}IMG{{end}}</span>
-        {{end}}
-        <span class="vault-kind">{{if .IsVideo}}▶ Video{{else}}Photo{{end}}</span>
-      </button>
-      <figcaption class="vault-caption">
-        <span class="vault-filename">{{.Filename}}</span>
-        <span class="small muted">{{.DateLabel}} · {{.SizeLabel}}{{if .FromLib}} · from library{{end}}</span>
-        {{if .Notes}}<span class="small vault-notes">{{.Notes}}</span>{{end}}
-        {{if .Tags}}
-        <span class="vault-tags">
-          {{range .Tags}}<a class="vault-tag" href="/vault?tag={{urlquery .}}">{{.}}</a>{{end}}
-        </span>
-        {{end}}
-        <span class="vault-cell-actions">
-          <a href="/vault/file/{{.ID}}?download=1" class="small">Download</a>
-          <details class="vault-item-edit">
-            <summary class="small">Edit</summary>
-            <form method="post" action="/vault/item/{{.ID}}/meta" class="vault-inline-form">
-              {{$item := .}}
-              <label for="notes-{{.ID}}" class="small">Notes</label>
-              <input type="text" id="notes-{{.ID}}" name="notes" value="{{.Notes}}">
-              <label for="tags-{{.ID}}" class="small">Tags</label>
-              <input type="text" id="tags-{{.ID}}" name="tags" value="{{.TagsCSV}}" placeholder="comma-separated">
-              {{if $.Data.Albums}}
-              <input type="hidden" name="albums_present" value="1">
-              <fieldset class="vault-album-checks">
-                <legend class="small">Albums</legend>
-                {{range $.Data.Albums}}
-                <label class="small vault-album-check">
-                  <input type="checkbox" name="album_ids" value="{{.ID}}"{{if has $item.AlbumIDs .ID}} checked{{end}}>
-                  {{.Name}}
-                </label>
-                {{end}}
-              </fieldset>
-              {{end}}
-              <button type="submit">Save</button>
-            </form>
-          </details>
-          <form method="post" action="/vault/item/{{.ID}}/delete"
-                data-confirm="Permanently delete {{.Filename}} from the vault? This cannot be undone.">
-            {{if .FromLib}}
-            <label class="small vault-unexclude">
-              <input type="checkbox" name="unexclude" value="1">
-              Allow re-sync
-            </label>
-            {{end}}
-            <button type="submit" class="btn-link small error">Delete</button>
-          </form>
-        </span>
-      </figcaption>
-    </figure>
-    {{end}}
-  </div>
-</section>
-{{end}}
-
-{{if .Files}}
-<section class="vault-section">
-  <h2>Files &amp; documents</h2>
-  <ul class="vault-files">
-    {{range .Files}}
-    <li class="vault-file card">
-      <div class="vault-file-head">
-        <div class="vault-file-lead">
-          <span class="vault-file-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          </span>
-          <div>
-            <strong class="vault-file-name wrap">{{.Filename}}</strong>
-            <p class="small muted">
-              {{.MIME}} · {{.SizeLabel}} · added {{.AddedLabel}}
-              {{if .FromLib}} · from library{{end}}
-            </p>
-            {{if .Notes}}<p class="small">{{.Notes}}</p>{{end}}
-            {{if .Tags}}
-            <p class="vault-tags">
-              {{range .Tags}}<a class="vault-tag" href="/vault?tag={{urlquery .}}">{{.}}</a>{{end}}
-            </p>
-            {{end}}
-          </div>
-        </div>
-        <div class="vault-file-actions">
-          <a class="btn" href="/vault/file/{{.ID}}?download=1">Download</a>
-          <form method="post" action="/vault/item/{{.ID}}/delete"
-                data-confirm="Permanently delete {{.Filename}} from the vault? This cannot be undone.">
-            {{if .FromLib}}
-            <label class="small vault-unexclude">
-              <input type="checkbox" name="unexclude" value="1">
-              Allow re-sync
-            </label>
-            {{end}}
-            <button type="submit" class="error">Delete</button>
-          </form>
-        </div>
-      </div>
-      <details class="vault-item-edit">
-        <summary class="small">Edit notes &amp; tags</summary>
-        <form method="post" action="/vault/item/{{.ID}}/meta" class="vault-inline-form">
-          {{$item := .}}
-          <label for="notes-{{.ID}}" class="small">Notes</label>
-          <input type="text" id="notes-{{.ID}}" name="notes" value="{{.Notes}}">
-          <label for="tags-{{.ID}}" class="small">Tags</label>
-          <input type="text" id="tags-{{.ID}}" name="tags" value="{{.TagsCSV}}" placeholder="comma-separated">
-          {{if $.Data.Albums}}
-          <input type="hidden" name="albums_present" value="1">
-          <fieldset class="vault-album-checks">
-            <legend class="small">Albums</legend>
-            {{range $.Data.Albums}}
-            <label class="small vault-album-check">
-              <input type="checkbox" name="album_ids" value="{{.ID}}"{{if has $item.AlbumIDs .ID}} checked{{end}}>
-              {{.Name}}
-            </label>
-            {{end}}
-          </fieldset>
-          {{end}}
-          <button type="submit">Save</button>
-        </form>
-      </details>
-    </li>
-    {{end}}
-  </ul>
-</section>
-{{end}}
-
-{{if and (not .Media) (not .Files)}}
-<section class="empty">
-  {{if .ItemCount}}
-  <p>No vault items match the current filter.</p>
-  <p><a href="/vault">Show all items</a></p>
-  {{else}}
-  <p>Your vault is unlocked and empty. Upload files above, or open a backed-up photo and choose Vault.</p>
-  {{end}}
-</section>
-{{end}}
+{{template "vault-items" .}}
 
 {{with .VerifyReport}}
 <section class="card vault-card">
@@ -583,9 +443,282 @@
   </details>
 </section>
 {{end}}
+{{end}}
 
 {{end}}
 <script src="{{asset "/static/vault.js"}}" defer></script>
+{{end}}
+
+{{define "vault-upload-card"}}
+<section class="card vault-card">
+  <h2>{{if .ActiveAlbum}}Upload to {{.ActiveAlbum.Name}}{{else}}Upload to vault{{end}}</h2>
+  <p class="muted small">
+    Uploads stream directly into chunked <code>XChaCha20-Poly1305</code> encryption without
+    writing plaintext temporary files to disk.
+  </p>
+  <form method="post" action="/vault/upload{{if .ActiveAlbum}}?return_album={{urlquery .ActiveAlbum.ID}}{{end}}" enctype="multipart/form-data" class="vault-form vault-form-wide" data-dropzone-form>
+    <div class="vault-form-row">
+      {{if .Albums}}
+      <p class="vault-field">
+        <label for="vault-upload-album">Album (optional)</label>
+        <select id="vault-upload-album" name="album_id">
+          <option value="">No album</option>
+          {{range .Albums}}
+          <option value="{{.ID}}"{{if .Active}} selected{{end}}>{{.Name}}</option>
+          {{end}}
+        </select>
+      </p>
+      {{end}}
+      <p class="vault-field">
+        <label for="vault-upload-notes">Notes (optional)</label>
+        <input type="text" id="vault-upload-notes" name="notes" placeholder="context for this upload">
+      </p>
+      <p class="vault-field">
+        <label for="vault-upload-tags">Tags (optional, comma-separated)</label>
+        <input type="text" id="vault-upload-tags" name="tags" placeholder="scans, personal">
+      </p>
+    </div>
+    <div class="dropzone" data-dropzone>
+      <input type="file" id="vault-upload-files" name="files" class="dropzone-input" data-dropzone-file-input multiple>
+      <label for="vault-upload-files" class="dropzone-area">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span class="dropzone-title">Drop photos, videos, files, or folders here</span>
+        <span class="dropzone-hint">or tap to choose files — folders become vault albums</span>
+      </label>
+      <div class="dropzone-actions">
+        <input type="file" id="vault-upload-dir" name="files" class="dropzone-input" data-dropzone-dir-input webkitdirectory directory multiple>
+        <label for="vault-upload-dir" class="dropzone-folder-btn">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          Choose folder
+        </label>
+        <span class="small muted">Subfolders become albums like “Trip / Day 1”.</span>
+      </div>
+      <ul class="dropzone-list" data-dropzone-list hidden></ul>
+      <div class="dropzone-meta" data-dropzone-meta hidden>
+        <span class="small muted" data-dropzone-summary></span>
+        <button type="button" class="btn-link small" data-dropzone-clear>Clear all</button>
+      </div>
+      <div class="dropzone-progress" data-dropzone-progress hidden>
+        <div class="dropzone-bar"><span data-dropzone-bar-fill></span></div>
+        <p class="small muted" data-dropzone-status aria-live="polite"></p>
+      </div>
+      <p class="banner danger dropzone-error" data-dropzone-error role="alert" hidden></p>
+    </div>
+    <div class="actions">
+      <button type="submit" class="primary" data-loading-text="Encrypting &amp; uploading…">Encrypt and add</button>
+    </div>
+  </form>
+</section>
+{{end}}
+
+{{define "vault-toolbar"}}
+<div class="vault-toolbar">
+  <nav class="vault-tabs" aria-label="Vault item type">
+    <a class="vault-tab" href="/vault?kind=all{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "all"}} aria-current="true"{{end}}>All</a>
+    <a class="vault-tab" href="/vault?kind=photo{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "photo"}} aria-current="true"{{end}}>Photos</a>
+    <a class="vault-tab" href="/vault?kind=video{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "video"}} aria-current="true"{{end}}>Videos</a>
+    <a class="vault-tab" href="/vault?kind=file{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "file"}} aria-current="true"{{end}}>Files</a>
+  </nav>
+  <form method="get" action="/vault" class="vault-filters" role="search">
+    {{if .AlbumID}}<input type="hidden" name="album" value="{{.AlbumID}}">{{end}}
+    <input type="hidden" name="kind" value="{{.Kind}}">
+    <label class="sr-only" for="vault-filter-q">Search vault</label>
+    <input type="search" id="vault-filter-q" name="q" value="{{.Query}}" placeholder="Filter by filename, note, or tag">
+    {{if .AvailableTag}}
+    <label class="sr-only" for="vault-filter-tag">Tag</label>
+    <select id="vault-filter-tag" name="tag">
+      <option value="">All tags</option>
+      {{$activeTag := .Tag}}
+      {{range .AvailableTag}}
+      <option value="{{.}}"{{if eq $activeTag .}} selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+    {{end}}
+    <button type="submit">Filter</button>
+    {{if or .Query (ne .Kind "all") .Tag}}<a href="/vault{{if .AlbumID}}?album={{urlquery .AlbumID}}{{end}}" class="small">Clear</a>{{end}}
+  </form>
+</div>
+{{end}}
+
+{{define "vault-media-cell"}}
+<figure class="vault-cell" data-id="{{.Item.ID}}" data-filename="{{.Item.Filename}}" data-mime="{{.Item.MIME}}"
+        data-kind="{{.Item.Kind}}" data-size="{{.Item.SizeLabel}}" data-date="{{.Item.DateLabel}}"
+        data-notes="{{.Item.Notes}}" data-tags="{{.Item.TagsCSV}}" data-album-ids="{{.Item.AlbumIDsCSV}}"{{if .Item.FromLib}} data-from-lib="1"{{end}}{{if .ReturnAlbum}} data-return-album="{{.ReturnAlbum}}"{{end}}>
+  <button type="button" class="vault-open" data-vault-open
+          aria-label="Preview {{.Item.Filename}}">
+    {{if .Item.HasThumb}}
+    <img class="vault-thumb loading" src="/vault/thumb/{{.Item.ID}}" alt="{{.Item.Filename}}" loading="lazy" decoding="async" width="400" height="400">
+    {{else}}
+    <span class="vault-placeholder" aria-hidden="true">{{if .Item.IsVideo}}▶{{else}}IMG{{end}}</span>
+    {{end}}
+    <span class="vault-kind">{{if .Item.IsVideo}}▶ Video{{else}}Photo{{end}}</span>
+  </button>
+  <figcaption class="vault-caption">
+    <span class="vault-filename" title="{{.Item.Filename}}">{{.Item.Filename}}</span>
+    <span class="vault-meta small muted">{{.Item.DateLabel}} · {{.Item.SizeLabel}}{{if .Item.FromLib}} · from library{{end}}</span>
+    <span class="vault-tags">{{$ret := .ReturnAlbum}}{{range .Item.Tags}}<a class="vault-tag" href="/vault?{{if $ret}}album={{urlquery $ret}}&{{end}}tag={{urlquery .}}">{{.}}</a>{{end}}</span>
+    <span class="vault-cell-actions">
+      <a href="/vault/file/{{.Item.ID}}?download=1" class="small">Download</a>
+      <a href="/vault/item/{{.Item.ID}}/edit{{if .ReturnAlbum}}?return_album={{urlquery .ReturnAlbum}}{{end}}" class="small" data-vault-edit>Edit</a>
+      <form method="post" action="/vault/item/{{.Item.ID}}/delete"
+            data-confirm="Permanently delete {{.Item.Filename}} from the vault? This cannot be undone.">
+        {{if .ReturnAlbum}}<input type="hidden" name="return_album" value="{{.ReturnAlbum}}">{{end}}
+        <button type="submit" class="btn-link small error">Delete</button>
+      </form>
+    </span>
+  </figcaption>
+</figure>
+{{end}}
+
+{{define "vault-media-cells"}}{{range .Cells}}{{template "vault-media-cell" .}}{{end}}{{end}}
+
+{{define "vault-media-pager"}}
+{{if gt .MediaPages 1}}
+<nav class="pager" data-vault-media-pager aria-label="Vault media pages">
+  {{if gt .MediaPage 1}}<a href="{{.MediaPageLink .MediaPrevPage}}">← Newer page</a>{{end}}
+  <span class="muted">Page {{.MediaPage}} of {{.MediaPages}}</span>
+  {{if lt .MediaPage .MediaPages}}<a href="{{.MediaPageLink .MediaNextPage}}">Older page →</a>{{end}}
+</nav>
+{{end}}
+{{end}}
+
+{{define "vault-file-pager"}}
+{{if gt .FilePages 1}}
+<nav class="pager" aria-label="Vault file pages">
+  {{if gt .FilePage 1}}<a href="{{.FilePageLink .FilePrevPage}}">← Newer page</a>{{end}}
+  <span class="muted">Page {{.FilePage}} of {{.FilePages}}</span>
+  {{if lt .FilePage .FilePages}}<a href="{{.FilePageLink .FileNextPage}}">Older page →</a>{{end}}
+</nav>
+{{end}}
+{{end}}
+
+{{define "vault-edit-dialog"}}
+<dialog class="vault-edit-dialog" id="vault-edit-dialog" aria-labelledby="vault-edit-title">
+  <div class="vault-edit-dialog-head">
+    <h2 id="vault-edit-title">Edit item</h2>
+    <button type="button" class="btn-link" data-edit-close aria-label="Close">×</button>
+  </div>
+  <form method="post" id="vault-edit-form" class="vault-inline-form">
+    <input type="hidden" name="return_album" value="{{if .ActiveAlbum}}{{.AlbumID}}{{end}}" id="vault-edit-return-album">
+    <label for="vault-edit-notes" class="small">Notes</label>
+    <input type="text" id="vault-edit-notes" name="notes">
+    <label for="vault-edit-tags" class="small">Tags</label>
+    <input type="text" id="vault-edit-tags" name="tags" placeholder="comma-separated">
+    {{if .Albums}}
+    <input type="hidden" name="albums_present" value="1">
+    <fieldset class="vault-album-checks">
+      <legend class="small">Albums</legend>
+      {{range .Albums}}
+      <label class="small vault-album-check">
+        <input type="checkbox" name="album_ids" value="{{.ID}}">
+        {{.Name}}
+      </label>
+      {{end}}
+    </fieldset>
+    {{end}}
+    <div class="actions">
+      <button type="submit" class="primary">Save</button>
+      <button type="button" data-edit-close>Cancel</button>
+    </div>
+  </form>
+  <hr class="vault-dialog-sep">
+  <form method="post" id="vault-edit-delete-form" class="vault-edit-delete-form" data-confirm="">
+    <input type="hidden" name="return_album" value="{{if .ActiveAlbum}}{{.AlbumID}}{{end}}" id="vault-edit-delete-return-album">
+    <label class="small vault-unexclude" id="vault-edit-unexclude-wrap" hidden>
+      <input type="checkbox" name="unexclude" value="1" id="vault-edit-unexclude">
+      Allow re-sync
+    </label>
+    <button type="submit" class="btn-link small error">Delete permanently</button>
+  </form>
+</dialog>
+{{end}}
+
+{{define "vault-items"}}
+{{if .MediaCells}}
+<section class="vault-section">
+  <h2>Photos &amp; videos</h2>
+  {{template "vault-media-pager" .}}
+  <div class="vault-grid" id="vault-grid"{{if .MediaTimeline.Cells}} {{template "timeline-data" .MediaTimeline}}{{end}}>
+    {{range .MediaCells}}{{template "vault-media-cell" .}}{{end}}
+  </div>
+  {{template "vault-media-pager" .}}
+</section>
+{{end}}
+
+{{if .Files}}
+<section class="vault-section">
+  <h2>Files &amp; documents</h2>
+  {{template "vault-file-pager" .}}
+  <ul class="vault-files">
+    {{range .Files}}
+    <li class="vault-file card" data-id="{{.ID}}" data-filename="{{.Filename}}"
+        data-notes="{{.Notes}}" data-tags="{{.TagsCSV}}" data-album-ids="{{.AlbumIDsCSV}}"{{if .FromLib}} data-from-lib="1"{{end}}{{if $.ActiveAlbum}} data-return-album="{{$.AlbumID}}"{{end}}>
+      <div class="vault-file-head">
+        <div class="vault-file-lead">
+          <span class="vault-file-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </span>
+          <div>
+            <strong class="vault-file-name wrap">{{.Filename}}</strong>
+            <p class="small muted">
+              {{.MIME}} · {{.SizeLabel}} · added {{.AddedLabel}}
+              {{if .FromLib}} · from library{{end}}
+            </p>
+            {{if .Notes}}<p class="small">{{.Notes}}</p>{{end}}
+            {{if .Tags}}
+            <p class="vault-tags">
+              {{range .Tags}}<a class="vault-tag" href="/vault?{{if $.ActiveAlbum}}album={{urlquery $.AlbumID}}&{{end}}tag={{urlquery .}}">{{.}}</a>{{end}}
+            </p>
+            {{end}}
+          </div>
+        </div>
+        <div class="vault-file-actions">
+          <a class="btn" href="/vault/file/{{.ID}}?download=1">Download</a>
+          <a class="btn-link small" href="/vault/item/{{.ID}}/edit{{if $.ActiveAlbum}}?return_album={{urlquery $.AlbumID}}{{end}}" data-vault-edit>Edit</a>
+          <form method="post" action="/vault/item/{{.ID}}/delete"
+                data-confirm="Permanently delete {{.Filename}} from the vault? This cannot be undone.">
+            {{if $.ActiveAlbum}}<input type="hidden" name="return_album" value="{{$.AlbumID}}">{{end}}
+            {{if .FromLib}}
+            <label class="small vault-unexclude">
+              <input type="checkbox" name="unexclude" value="1">
+              Allow re-sync
+            </label>
+            {{end}}
+            <button type="submit" class="error">Delete</button>
+          </form>
+        </div>
+      </div>
+    </li>
+    {{end}}
+  </ul>
+  {{template "vault-file-pager" .}}
+</section>
+{{end}}
+
+{{if or .MediaCells .Files}}
+{{template "vault-edit-dialog" .}}
+{{end}}
+
+{{if and (not .MediaCells) (not .Files)}}
+<section class="empty">
+  {{if .ActiveAlbum}}
+    {{if .ActiveAlbum.ItemCount}}
+    <p>No items in this album match the current filter.</p>
+    <p><a href="/vault?album={{urlquery .AlbumID}}">Clear filter</a> · <a href="/vault">Back to vault</a></p>
+    {{else}}
+    <p>This vault album is empty. Upload files below to add them, or go back to the vault.</p>
+    <p><a href="/vault">Back to vault</a></p>
+    {{end}}
+  {{else}}
+    {{if .ItemCount}}
+    <p>No vault items match the current filter.</p>
+    <p><a href="/vault">Show all items</a></p>
+    {{else}}
+    <p>Your vault is unlocked and empty. Upload files above, or open a backed-up photo and choose Vault.</p>
+    {{end}}
+  {{end}}
+</section>
+{{end}}
 {{end}}
 
 {{define "vault-verify-report"}}

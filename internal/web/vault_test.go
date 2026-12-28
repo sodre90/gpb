@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1274,5 +1276,502 @@ func TestVaultDirectoryUploadWebAndSeal(t *testing.T) {
 	}
 	if strings.Contains(rec4.Body.String(), "sealed into the vault inbox") {
 		t.Fatalf("expected honest error when 0 files were sealed, got: %s", rec4.Body.String())
+	}
+}
+
+func TestVaultDedicatedAlbumViewAndReturnRedirects(t *testing.T) {
+	server, _ := newVaultTestServer(t)
+	handler := server.Handler()
+	cookie := login(t, handler)
+
+	if rec := localPostForm(handler, "/vault/init", url.Values{
+		"passphrase": {testVaultPass},
+		"confirm":    {testVaultPass},
+	}, cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("vault init returned %d", rec.Code)
+	}
+
+	sess, _, _, ok := server.vaultSessions.get(cookie.Value, 15*time.Minute)
+	if !ok {
+		t.Fatal("expected unlocked vault session")
+	}
+	albumA, err := sess.CreateAlbum("Summer Trip")
+	if err != nil {
+		t.Fatalf("CreateAlbum A: %v", err)
+	}
+	albumB, err := sess.CreateAlbum("Tax Docs")
+	if err != nil {
+		t.Fatalf("CreateAlbum B: %v", err)
+	}
+
+	assertVaultNoStoreHeaders := func(label string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "no-store") {
+			t.Errorf("%s Cache-Control = %q, want no-store", label, got)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Errorf("%s Referrer-Policy = %q, want no-referrer", label, got)
+		}
+	}
+
+	// Create and rename album via HTTP forms and verify no-store headers and no album name leak in Location.
+	createRec := localPostForm(handler, "/vault/albums", url.Values{"name": {"Private Diary"}}, cookie)
+	if createRec.Code != http.StatusSeeOther {
+		t.Fatalf("create album returned %d: %s", createRec.Code, createRec.Body.String())
+	}
+	assertVaultNoStoreHeaders("album create redirect", createRec)
+	if loc := createRec.Header().Get("Location"); strings.Contains(loc, "Private") || strings.Contains(loc, "Diary") {
+		t.Fatalf("album create redirect leaked album name: %q", loc)
+	}
+	var diaryID string
+	if allAlbums, err := sess.ListAlbums(); err == nil {
+		for _, a := range allAlbums {
+			if a.Name == "Private Diary" {
+				diaryID = a.ID
+			}
+		}
+	}
+	if diaryID == "" {
+		t.Fatal("created album Private Diary not found")
+	}
+	renameRec := localPostForm(handler, "/vault/albums/"+diaryID+"/rename", url.Values{"name": {"Secret Notes"}}, cookie)
+	if renameRec.Code != http.StatusSeeOther {
+		t.Fatalf("rename album returned %d: %s", renameRec.Code, renameRec.Body.String())
+	}
+	assertVaultNoStoreHeaders("album rename redirect", renameRec)
+	renameLoc := renameRec.Header().Get("Location")
+	if strings.Contains(renameLoc, "Secret") || strings.Contains(renameLoc, "Notes") || strings.Contains(renameLoc, "Private") {
+		t.Fatalf("album rename redirect leaked album name: %q", renameLoc)
+	}
+	if parsed, err := url.Parse(renameLoc); err != nil || parsed.Query().Get("album") != diaryID {
+		t.Fatalf("album rename redirect = %q, want album=%s", renameLoc, diaryID)
+	}
+	if err := sess.DeleteAlbum(diaryID); err != nil {
+		t.Fatalf("deleting temp album: %v", err)
+	}
+
+	ctA, bodyA := makeMultipartWithAlbum(t, albumA.ID, "beach shot", "summer, beach", map[string][]byte{
+		"beach.jpg": makeTestJPEG(t, 20, 20),
+	})
+	reqA := httptest.NewRequest(http.MethodPost, "/vault/upload?return_album="+url.QueryEscape(albumA.ID), bodyA)
+	reqA.RemoteAddr = "127.0.0.1:43210"
+	reqA.Header.Set("Content-Type", ctA)
+	recA := doReq(handler, reqA, cookie)
+	if recA.Code != http.StatusSeeOther {
+		t.Fatalf("upload to album A returned %d: %s", recA.Code, recA.Body.String())
+	}
+	assertVaultNoStoreHeaders("upload redirect", recA)
+	locA := recA.Header().Get("Location")
+	parsedA, err := url.Parse(locA)
+	if err != nil {
+		t.Fatalf("parse upload redirect %q: %v", locA, err)
+	}
+	if got := parsedA.Query().Get("album"); got != albumA.ID {
+		t.Fatalf("upload redirect album = %q, want %q (loc=%q)", got, albumA.ID, locA)
+	}
+	if strings.Contains(locA, "Summer") {
+		t.Fatalf("upload redirect leaked album name: %q", locA)
+	}
+
+	ctB, bodyB := makeMultipartWithAlbum(t, albumB.ID, "taxes", "finance", map[string][]byte{
+		"w2.txt": []byte("tax-data"),
+	})
+	reqB := httptest.NewRequest(http.MethodPost, "/vault/upload?return_album=nonexistent-album-id", bodyB)
+	reqB.RemoteAddr = "127.0.0.1:43210"
+	reqB.Header.Set("Content-Type", ctB)
+	recB := doReq(handler, reqB, cookie)
+	if recB.Code != http.StatusSeeOther {
+		t.Fatalf("upload with bad return_album returned %d", recB.Code)
+	}
+	parsedB, err := url.Parse(recB.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse upload redirect B: %v", err)
+	}
+	if got := parsedB.Query().Get("album"); got != "" {
+		t.Fatalf("expected invalid return_album to fall back to /vault, got album=%q", got)
+	}
+
+	// Render dedicated album view for album A.
+	albumRec := localGet(handler, "/vault?album="+url.QueryEscape(albumA.ID), cookie)
+	assertVaultNoStoreHeaders("dedicated album GET", albumRec)
+	albumHTML := albumRec.Body.String()
+	for _, want := range []string{
+		`<h1>Summer Trip</h1>`,
+		`<title>Summer Trip · gpb</title>`,
+		`← Back to vault`,
+		`href="/vault/albums/` + albumA.ID + `/download"`,
+		`action="/vault/albums/` + albumA.ID + `/rename"`,
+		`action="/vault/albums/` + albumA.ID + `/delete"`,
+		`Upload to Summer Trip`,
+		`action="/vault/upload?return_album=` + albumA.ID + `"`,
+		`beach.jpg`,
+	} {
+		if !strings.Contains(albumHTML, want) {
+			t.Errorf("album view missing %q", want)
+		}
+	}
+	for _, forbid := range []string{
+		`vault-albums-grid`,
+		`vault-new-album-name`,
+		`w2.txt`,
+		`value="finance"`,
+		`>finance<`,
+	} {
+		if strings.Contains(albumHTML, forbid) {
+			t.Errorf("album view unexpectedly contained %q", forbid)
+		}
+	}
+	itemIdx := strings.Index(albumHTML, `beach.jpg`)
+	uploadFormIdx := strings.Index(albumHTML, `id="vault-upload-files"`)
+	if itemIdx < 0 || uploadFormIdx < 0 || !(itemIdx < uploadFormIdx) {
+		t.Fatalf("expected album items before upload form (itemIdx=%d uploadFormIdx=%d)", itemIdx, uploadFormIdx)
+	}
+	wantTagLink := `href="/vault?album=` + albumA.ID + `&amp;tag=summer"`
+	wantTagLinkRaw := `href="/vault?album=` + albumA.ID + `&tag=summer"`
+	if !strings.Contains(albumHTML, wantTagLink) && !strings.Contains(albumHTML, wantTagLinkRaw) {
+		t.Errorf("expected tag link to preserve album=%s", albumA.ID)
+	}
+
+	// Filtered dedicated album view returning 0 matches preserves album in Clear filter link.
+	noMatchHTML := localGet(handler, "/vault?album="+url.QueryEscape(albumA.ID)+"&q=nomatch", cookie).Body.String()
+	if !strings.Contains(noMatchHTML, "No items in this album match the current filter.") {
+		t.Errorf("expected filtered empty album message")
+	}
+	wantClearFilter := `<a href="/vault?album=` + albumA.ID + `">Clear filter</a>`
+	if !strings.Contains(noMatchHTML, wantClearFilter) {
+		t.Errorf("expected Clear filter link preserving album=%s", albumA.ID)
+	}
+
+	// Render dedicated album view for non-media album B (w2.txt).
+	albumBRec := localGet(handler, "/vault?album="+url.QueryEscape(albumB.ID), cookie)
+	assertVaultNoStoreHeaders("dedicated album B GET", albumBRec)
+	albumBHTML := albumBRec.Body.String()
+	for _, want := range []string{
+		`w2.txt`,
+		`<input type="hidden" name="return_album" value="` + albumB.ID + `">`,
+	} {
+		if !strings.Contains(albumBHTML, want) {
+			t.Errorf("album B view missing %q", want)
+		}
+	}
+	if strings.Count(albumBHTML, `<input type="hidden" name="return_album" value="`+albumB.ID+`"`) < 2 {
+		t.Errorf("expected return_album hidden inputs in both edit and delete forms for album B file")
+	}
+	wantBTagLink := `href="/vault?album=` + albumB.ID + `&amp;tag=finance"`
+	wantBTagLinkRaw := `href="/vault?album=` + albumB.ID + `&tag=finance"`
+	if !strings.Contains(albumBHTML, wantBTagLink) && !strings.Contains(albumBHTML, wantBTagLinkRaw) {
+		t.Errorf("expected album B tag link to preserve album=%s&tag=finance", albumB.ID)
+	}
+	if strings.Contains(albumBHTML, "vault-albums-grid") {
+		t.Errorf("album B view should not render vault-albums-grid")
+	}
+
+	// Find beach.jpg ID for meta/delete redirect tests.
+	entries, err := sess.List()
+	if err != nil {
+		t.Fatalf("sess.List: %v", err)
+	}
+	var beachID string
+	for _, e := range entries {
+		if e.Filename == "beach.jpg" {
+			beachID = e.ID
+		}
+	}
+	if beachID == "" {
+		t.Fatal("missing beach.jpg entry")
+	}
+
+	// Metadata edit redirects back to valid return_album.
+	metaOK := localPostForm(handler, "/vault/item/"+beachID+"/meta", url.Values{
+		"notes":        {"sunny beach"},
+		"tags":         {"summer, sunset"},
+		"return_album": {albumA.ID},
+	}, cookie)
+	if metaOK.Code != http.StatusSeeOther {
+		t.Fatalf("meta edit returned %d", metaOK.Code)
+	}
+	assertVaultNoStoreHeaders("meta edit redirect", metaOK)
+	if parsed, err := url.Parse(metaOK.Header().Get("Location")); err != nil || parsed.Query().Get("album") != albumA.ID {
+		t.Fatalf("meta edit redirect = %q, want album=%s", metaOK.Header().Get("Location"), albumA.ID)
+	}
+
+	// Metadata edit with invalid return_album falls back to /vault.
+	metaBad := localPostForm(handler, "/vault/item/"+beachID+"/meta", url.Values{
+		"notes":        {"sunny beach 2"},
+		"tags":         {"summer"},
+		"return_album": {"does-not-exist"},
+	}, cookie)
+	if metaBad.Code != http.StatusSeeOther {
+		t.Fatalf("meta edit (bad return_album) returned %d", metaBad.Code)
+	}
+	if parsed, err := url.Parse(metaBad.Header().Get("Location")); err != nil || parsed.Query().Get("album") != "" {
+		t.Fatalf("meta edit (bad return_album) redirect = %q, want no album param", metaBad.Header().Get("Location"))
+	}
+
+	// Delete item with valid return_album redirects back to that album.
+	delOK := localPostForm(handler, "/vault/item/"+beachID+"/delete", url.Values{
+		"return_album": {albumA.ID},
+	}, cookie)
+	if delOK.Code != http.StatusSeeOther {
+		t.Fatalf("delete item returned %d", delOK.Code)
+	}
+	assertVaultNoStoreHeaders("delete redirect", delOK)
+	if parsed, err := url.Parse(delOK.Header().Get("Location")); err != nil || parsed.Query().Get("album") != albumA.ID {
+		t.Fatalf("delete redirect = %q, want album=%s", delOK.Header().Get("Location"), albumA.ID)
+	}
+
+	// Empty album still renders dedicated album view with empty state and upload form.
+	emptyAlbumHTML := localGet(handler, "/vault?album="+url.QueryEscape(albumA.ID), cookie).Body.String()
+	if !strings.Contains(emptyAlbumHTML, "This vault album is empty. Upload files below to add them, or go back to the vault.") {
+		t.Errorf("expected empty album message")
+	}
+	if strings.Contains(emptyAlbumHTML, "vault-albums-grid") {
+		t.Errorf("empty album view should not render vault-albums-grid")
+	}
+
+	// Delete with invalid return_album falls back to /vault.
+	var w2ID string
+	entries2, _ := sess.List()
+	for _, e := range entries2 {
+		if e.Filename == "w2.txt" {
+			w2ID = e.ID
+		}
+	}
+	delBad := localPostForm(handler, "/vault/item/"+w2ID+"/delete", url.Values{
+		"return_album": {"unknown-album"},
+	}, cookie)
+	if delBad.Code != http.StatusSeeOther {
+		t.Fatalf("delete item (bad return_album) returned %d", delBad.Code)
+	}
+	if parsed, err := url.Parse(delBad.Header().Get("Location")); err != nil || parsed.Query().Get("album") != "" {
+		t.Fatalf("delete (bad return_album) redirect = %q, want no album param", delBad.Header().Get("Location"))
+	}
+
+	// Unknown album ID renders not-found empty state without albums grid.
+	missingHTML := localGet(handler, "/vault?album=nonexistent", cookie).Body.String()
+	if !strings.Contains(missingHTML, "That vault album could not be found.") {
+		t.Errorf("expected not-found message for unknown album")
+	}
+	if !strings.Contains(missingHTML, "← Back to vault") {
+		t.Errorf("expected back link for unknown album")
+	}
+	if strings.Contains(missingHTML, "vault-albums-grid") {
+		t.Errorf("unknown album view should not render vault-albums-grid")
+	}
+
+	// Locking the vault hides the album name and keeps no-store headers on /vault?album=<id>.
+	if rec := localPostForm(handler, "/vault/lock", url.Values{}, cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("lock returned %d", rec.Code)
+	}
+	lockedAlbumRec := localGet(handler, "/vault?album="+url.QueryEscape(albumA.ID), cookie)
+	assertVaultNoStoreHeaders("locked album GET", lockedAlbumRec)
+	lockedAlbumHTML := lockedAlbumRec.Body.String()
+	if !strings.Contains(lockedAlbumHTML, "<h1>Vault</h1>") {
+		t.Errorf("expected locked /vault?album=... to render <h1>Vault</h1>")
+	}
+	if strings.Contains(lockedAlbumHTML, "Summer Trip") {
+		t.Errorf("locked /vault?album=... disclosed album name")
+	}
+}
+
+func TestVaultPaginationCellsAndSharedEditDialog(t *testing.T) {
+	server, _ := newVaultTestServer(t)
+	handler := server.Handler()
+	cookie := login(t, handler)
+
+	if rec := localPostForm(handler, "/vault/init", url.Values{
+		"passphrase": {testVaultPass},
+		"confirm":    {testVaultPass},
+	}, cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("init returned %d", rec.Code)
+	}
+	sess, _, _, ok := server.vaultSessions.get(cookie.Value, 15*time.Minute)
+	if !ok {
+		t.Fatal("expected unlocked vault session")
+	}
+
+	var albums []vault.VaultAlbum
+	for i := range 5 {
+		a, err := sess.CreateAlbum(fmt.Sprintf("Album %d", i))
+		if err != nil {
+			t.Fatalf("creating album %d: %v", i, err)
+		}
+		albums = append(albums, a)
+	}
+
+	ctx := context.Background()
+	jpegBytes := makeTestJPEG(t, 16, 16)
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	var libPhotoID string
+	var albumTagPhotoID string
+	for i := range 250 {
+		captured := base.Add(-time.Duration(i) * time.Hour)
+		if i >= 120 {
+			captured = time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC).Add(-time.Duration(i-120) * time.Hour)
+		}
+		meta := vault.BlobMeta{
+			Filename:   fmt.Sprintf("photo-%03d.jpg", i),
+			MIME:       "image/jpeg",
+			Kind:       vault.KindPhoto,
+			CapturedAt: captured,
+			AddedAt:    captured,
+			Notes:      fmt.Sprintf("note-%03d", i),
+		}
+		if i == 0 {
+			meta.SourceMediaKey = "AF1QipLibOrigin1"
+		}
+		if i < 5 {
+			meta.AlbumIDs = []string{albums[0].ID}
+			meta.Tags = []string{"trip"}
+			meta.Notes = "special-needle"
+		}
+		sealed, err := sess.Seal(ctx, bytes.NewReader(jpegBytes), meta, jpegBytes)
+		if err != nil {
+			t.Fatalf("seeding photo %d: %v", i, err)
+		}
+		if i == 0 {
+			libPhotoID = sealed.ID
+			albumTagPhotoID = sealed.ID
+		}
+	}
+
+	for i := range 210 {
+		added := base.Add(-time.Duration(i) * time.Minute)
+		meta := vault.BlobMeta{
+			Filename: fmt.Sprintf("doc-%03d.txt", i),
+			MIME:     "text/plain",
+			Kind:     vault.KindFile,
+			AddedAt:  added,
+		}
+		if _, err := sess.Seal(ctx, bytes.NewReader([]byte("doc")), meta, nil); err != nil {
+			t.Fatalf("seeding file %d: %v", i, err)
+		}
+	}
+	if _, _, err := sess.SyncInbox(); err != nil {
+		t.Fatalf("syncing seeded inbox batch: %v", err)
+	}
+
+	// GET /vault page 1.
+	page1Rec := localGet(handler, "/vault", cookie)
+	if page1Rec.Code != http.StatusOK {
+		t.Fatalf("GET /vault returned %d", page1Rec.Code)
+	}
+	body1 := page1Rec.Body.String()
+	if got := strings.Count(body1, `<figure class="vault-cell"`); got != 200 {
+		t.Errorf("page 1 media cell count = %d, want 200", got)
+	}
+	if got := strings.Count(body1, `<li class="vault-file card"`); got != 200 {
+		t.Errorf("page 1 file count = %d, want 200", got)
+	}
+	if got := strings.Count(body1, `<fieldset class="vault-album-checks">`); got != 1 {
+		t.Errorf("album checkbox fieldsets = %d, want 1 shared dialog fieldset", got)
+	}
+	for _, want := range []string{
+		`data-cells="/vault/cells"`,
+		`data-total="250"`,
+		`data-offset="0"`,
+		`data-window="200"`,
+		`data-months=`,
+		`data-vault-media-pager`,
+		`aria-label="Vault file pages"`,
+		`id="vault-edit-dialog"`,
+	} {
+		if !strings.Contains(body1, want) {
+			t.Errorf("GET /vault missing %q", want)
+		}
+	}
+
+	// GET /vault?page=2 renders 50 media cells with data-offset="200".
+	page2Body := localGet(handler, "/vault?page=2", cookie).Body.String()
+	if got := strings.Count(page2Body, `<figure class="vault-cell"`); got != 50 {
+		t.Errorf("page 2 media cell count = %d, want 50", got)
+	}
+	if !strings.Contains(page2Body, `data-offset="200"`) {
+		t.Errorf("page 2 missing data-offset=\"200\"")
+	}
+
+	// GET /vault?fpage=2 renders 10 files.
+	fpage2Body := localGet(handler, "/vault?fpage=2", cookie).Body.String()
+	if got := strings.Count(fpage2Body, `<li class="vault-file card"`); got != 10 {
+		t.Errorf("fpage 2 file count = %d, want 10", got)
+	}
+
+	// GET /vault/cells?offset=200&limit=200 returns 50 cells with no-store + X-Vault-Remaining.
+	cellsRec := localGet(handler, "/vault/cells?offset=200&limit=200", cookie)
+	if cellsRec.Code != http.StatusOK {
+		t.Fatalf("GET /vault/cells returned %d, want 200", cellsRec.Code)
+	}
+	if cc := cellsRec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Errorf("cells Cache-Control = %q, want no-store", cc)
+	}
+	if rem := cellsRec.Header().Get("X-Vault-Remaining"); rem == "" {
+		t.Errorf("cells missing X-Vault-Remaining header")
+	} else if n, err := strconv.Atoi(rem); err != nil || n <= 0 {
+		t.Errorf("cells X-Vault-Remaining = %q, want positive int", rem)
+	}
+	if got := strings.Count(cellsRec.Body.String(), `<figure class="vault-cell"`); got != 50 {
+		t.Errorf("cells window count = %d, want 50", got)
+	}
+
+	// Filters on /vault/cells.
+	filteredRec := localGet(handler, "/vault/cells?album="+url.QueryEscape(albums[0].ID)+"&q=special-needle&kind=photo&tag=trip&offset=0&limit=200", cookie)
+	if filteredRec.Code != http.StatusOK {
+		t.Fatalf("filtered /vault/cells returned %d", filteredRec.Code)
+	}
+	if got := strings.Count(filteredRec.Body.String(), `<figure class="vault-cell"`); got != 5 {
+		t.Errorf("filtered cells count = %d, want 5", got)
+	}
+	videoFiltered := localGet(handler, "/vault/cells?kind=video&offset=0&limit=200", cookie)
+	if got := strings.Count(videoFiltered.Body.String(), `<figure class="vault-cell"`); got != 0 {
+		t.Errorf("video-filtered cells count = %d, want 0", got)
+	}
+
+	// Huge offset on /vault/cells must not overflow or panic.
+	hugeOffset := localGet(handler, "/vault/cells?offset=9223372036854775807&limit=200", cookie)
+	if hugeOffset.Code != http.StatusOK || strings.TrimSpace(hugeOffset.Body.String()) != "" {
+		t.Errorf("huge offset cells = (%d, %q), want (200, \"\")", hugeOffset.Code, hugeOffset.Body.String())
+	}
+
+	// Unknown album on /vault/cells returns empty 200.
+	unknownAlbumCells := localGet(handler, "/vault/cells?album=nonexistent&offset=0&limit=200", cookie)
+	if unknownAlbumCells.Code != http.StatusOK || strings.TrimSpace(unknownAlbumCells.Body.String()) != "" {
+		t.Errorf("unknown album cells = (%d, %q), want (200, \"\")", unknownAlbumCells.Code, unknownAlbumCells.Body.String())
+	}
+
+	// No-JS edit page includes return_album and Allow re-sync for library-origin item.
+	editRec := localGet(handler, "/vault/item/"+albumTagPhotoID+"/edit?return_album="+url.QueryEscape(albums[0].ID), cookie)
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("GET /vault/item/{id}/edit returned %d, want 200", editRec.Code)
+	}
+	if cc := editRec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Errorf("edit page Cache-Control = %q, want no-store", cc)
+	}
+	editBody := editRec.Body.String()
+	for _, want := range []string{
+		`photo-000.jpg`,
+		`<input type="hidden" name="return_album" value="` + albums[0].ID + `">`,
+		`Allow re-sync`,
+		`action="/vault/item/` + libPhotoID + `/meta"`,
+		`action="/vault/item/` + libPhotoID + `/delete"`,
+	} {
+		if !strings.Contains(editBody, want) {
+			t.Errorf("edit page missing %q", want)
+		}
+	}
+
+	// Unauthenticated /vault/cells returns 401.
+	unauthRec := localGet(handler, "/vault/cells?offset=0&limit=200", nil)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated /vault/cells returned %d, want 401", unauthRec.Code)
+	}
+
+	// Locked /vault/cells returns 403.
+	if rec := localPostForm(handler, "/vault/lock", url.Values{}, cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("lock returned %d", rec.Code)
+	}
+	lockedCellsRec := localGet(handler, "/vault/cells?offset=0&limit=200", cookie)
+	if lockedCellsRec.Code != http.StatusForbidden {
+		t.Errorf("locked /vault/cells returned %d, want 403", lockedCellsRec.Code)
 	}
 }
