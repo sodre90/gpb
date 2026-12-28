@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.1 — 2026-12-28
+
+- **Request pacing, video pauses and nightly sync launches now carry jitter** so sustained
+  backups no longer tick at exact clockwork intervals against Google. The shared request limiter
+  adds up to half a request interval of random spread while staying at or below
+  `requests_per_second`, `video_pause` adds up to +50% random jitter above the configured floor
+  between consecutive videos and fallback retries, and each night's `sync_at` launch is shifted
+  by a deterministic per-day, per-install offset within `[0, 15m)` that survives restarts and
+  handles DST transitions, midnight wraparound and manual runs without double-running.
+
 ## 0.9.0 — 2026-12-28
 
 - **Videos now carry their own download limits and a 24-hour restriction guard.** Google Photos
