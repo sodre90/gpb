@@ -374,8 +374,10 @@ fun MainScaffold(
                     status = state.status,
                     loading = state.statusLoading,
                     syncStarting = state.syncStarting,
+                    resumingVideos = state.resumingVideos,
                     onRefresh = { viewModel.refreshStatus() },
                     onStartSync = { viewModel.triggerSync() },
+                    onResumeVideos = viewModel::resumeVideos,
                     onOpenReview = { viewModel.openReview() },
                     onOpenVault = { viewModel.selectTab(MainTab.Vault) }
                 )

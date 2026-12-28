@@ -26,6 +26,7 @@ data class Seen(val method: String, val path: String, val body: String)
 class ScriptedServer : Closeable {
     private val web = MockWebServer()
     val requests = CopyOnWriteArrayList<Seen>()
+    val authHeaders = CopyOnWriteArrayList<String>()
 
     @Volatile
     var answer: (Seen) -> MockResponse = { MockResponse().setResponseCode(500) }
@@ -35,6 +36,7 @@ class ScriptedServer : Closeable {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val seen = Seen(request.method.orEmpty(), request.path.orEmpty(), request.body.readUtf8())
                 requests += seen
+                authHeaders += request.getHeader("Authorization").orEmpty()
                 return answer(seen)
             }
         }

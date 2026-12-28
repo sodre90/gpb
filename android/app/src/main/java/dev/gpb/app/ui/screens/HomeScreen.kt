@@ -27,12 +27,14 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -44,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.gpb.app.data.StatusResponse
 import dev.gpb.app.ui.components.formatBytes
@@ -56,8 +59,10 @@ fun HomeScreen(
     status: StatusResponse?,
     loading: Boolean,
     syncStarting: Boolean,
+    resumingVideos: Boolean = false,
     onRefresh: () -> Unit,
     onStartSync: () -> Unit,
+    onResumeVideos: () -> Unit = {},
     onOpenReview: () -> Unit,
     onOpenVault: () -> Unit
 ) {
@@ -85,6 +90,85 @@ fun HomeScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                val videoCooldown = status?.videoCooldown
+                if (videoCooldown?.active == true) {
+                    item {
+                        val untilText = formatCooldownUntil(videoCooldown.until)
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Video downloads paused",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        Text(
+                                            text = "Google restricted video downloads, so videos are paused until $untilText. Photos keep backing up normally.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        if (videoCooldown.reason.isNotBlank()) {
+                                            Text(
+                                                text = videoCooldown.reason,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                Button(
+                                    onClick = onResumeVideos,
+                                    enabled = !resumingVideos,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError,
+                                        disabledContainerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.5f),
+                                        disabledContentColor = MaterialTheme.colorScheme.onError
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (resumingVideos) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = LocalContentColor.current
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Resuming…")
+                                    } else {
+                                        Text("Resume videos now")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item {
                     val backup = status?.backup
                     val percent = ((backup?.percent ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
@@ -452,4 +536,10 @@ private fun StatPill(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+internal fun formatCooldownUntil(rawUntil: String?): String {
+    if (rawUntil.isNullOrBlank()) return "later"
+    val formatted = formatTimestamp(rawUntil)
+    return formatted.takeIf { it != rawUntil } ?: "later"
 }

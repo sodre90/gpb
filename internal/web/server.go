@@ -268,6 +268,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/logout", s.requireAPIAuth(http.HandlerFunc(s.handleAPILogout)))
 	mux.Handle("GET /api/v1/status", s.requireAPIAuth(http.HandlerFunc(s.handleAPIStatus)))
 	mux.Handle("POST /api/v1/sync", s.requireAPIAuth(http.HandlerFunc(s.handleAPISync)))
+	mux.Handle("POST /api/v1/videos/resume", s.requireAPIAuth(http.HandlerFunc(s.handleAPIResumeVideos)))
 	mux.Handle("GET /api/v1/photos", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotos)))
 	mux.Handle("GET /api/v1/photos/search", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotoSearch)))
 	mux.Handle("GET /api/v1/photos/{key}/info", s.requireAPIAuth(http.HandlerFunc(s.handleAPIPhotoInfo)))

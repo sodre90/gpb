@@ -763,3 +763,106 @@ func TestAPIVaultDirectoryUploadAndSeal(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIVideoCooldown(t *testing.T) {
+	server, _ := newVaultTestServer(t)
+	handler := server.Handler()
+
+	// Unauthenticated resume returns JSON 401.
+	unauth := apiJSON(handler, http.MethodPost, "/api/v1/videos/resume", "", nil)
+	if unauth.Code != http.StatusUnauthorized || !strings.Contains(unauth.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("expected JSON 401, got %d (%s): %s", unauth.Code, unauth.Header().Get("Content-Type"), unauth.Body.String())
+	}
+
+	loginRec := apiJSON(handler, http.MethodPost, "/api/v1/login", "", map[string]string{"password": testPassword})
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var loginResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
+	token := loginResp.Token
+
+	type statusCooldown struct {
+		VideoCooldown struct {
+			Active bool   `json:"active"`
+			Until  string `json:"until"`
+			Reason string `json:"reason"`
+		} `json:"video_cooldown"`
+	}
+
+	// No cooldown set -> active is false.
+	stRec := apiJSON(handler, http.MethodGet, "/api/v1/status", token, nil)
+	if stRec.Code != http.StatusOK {
+		t.Fatalf("status failed: %d %s", stRec.Code, stRec.Body.String())
+	}
+	var st statusCooldown
+	if err := json.Unmarshal(stRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if st.VideoCooldown.Active || st.VideoCooldown.Until != "" || st.VideoCooldown.Reason != "" {
+		t.Fatalf("expected inactive empty video_cooldown initially, got %+v", st.VideoCooldown)
+	}
+
+	// An expired cooldown in SQLite is reported as inactive with empty until/reason.
+	past := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	if err := server.store.SetVideoCooldown(past, "stale restriction", past.Add(-24*time.Hour)); err != nil {
+		t.Fatalf("SetVideoCooldown(past): %v", err)
+	}
+	stRec = apiJSON(handler, http.MethodGet, "/api/v1/status", token, nil)
+	if stRec.Code != http.StatusOK {
+		t.Fatalf("status with expired cooldown failed: %d %s", stRec.Code, stRec.Body.String())
+	}
+	st = statusCooldown{}
+	if err := json.Unmarshal(stRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status with expired cooldown: %v", err)
+	}
+	if st.VideoCooldown.Active || st.VideoCooldown.Until != "" || st.VideoCooldown.Reason != "" {
+		t.Fatalf("expected inactive empty video_cooldown when expired, got %+v", st.VideoCooldown)
+	}
+
+	// Set an active cooldown and verify status reports active, RFC3339 until, and reason.
+	now := time.Now().UTC().Truncate(time.Second)
+	until := now.Add(6 * time.Hour)
+	const reason = "HTTP 403 restriction from Google"
+	if err := server.store.SetVideoCooldown(until, reason, now); err != nil {
+		t.Fatalf("SetVideoCooldown: %v", err)
+	}
+	stRec = apiJSON(handler, http.MethodGet, "/api/v1/status", token, nil)
+	if stRec.Code != http.StatusOK {
+		t.Fatalf("status with cooldown failed: %d %s", stRec.Code, stRec.Body.String())
+	}
+	st = statusCooldown{}
+	if err := json.Unmarshal(stRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status with cooldown: %v", err)
+	}
+	wantUntil := until.UTC().Format(time.RFC3339)
+	if !st.VideoCooldown.Active || st.VideoCooldown.Until != wantUntil || st.VideoCooldown.Reason != reason {
+		t.Fatalf("unexpected video_cooldown: got %+v, want active=true until=%q reason=%q", st.VideoCooldown, wantUntil, reason)
+	}
+
+	// Authenticated resume clears cooldown and returns {"ok": true}.
+	resRec := apiJSON(handler, http.MethodPost, "/api/v1/videos/resume", token, nil)
+	if resRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/videos/resume failed: %d %s", resRec.Code, resRec.Body.String())
+	}
+	var okResp struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(resRec.Body.Bytes(), &okResp); err != nil || !okResp.OK {
+		t.Fatalf("unexpected resume response: %s", resRec.Body.String())
+	}
+
+	stRec = apiJSON(handler, http.MethodGet, "/api/v1/status", token, nil)
+	if stRec.Code != http.StatusOK {
+		t.Fatalf("status after resume failed: %d %s", stRec.Code, stRec.Body.String())
+	}
+	st = statusCooldown{}
+	if err := json.Unmarshal(stRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status after resume: %v", err)
+	}
+	if st.VideoCooldown.Active {
+		t.Fatalf("expected video_cooldown.active=false after resume, got %+v", st.VideoCooldown)
+	}
+}

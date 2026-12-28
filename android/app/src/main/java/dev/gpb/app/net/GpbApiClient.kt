@@ -242,6 +242,14 @@ class GpbApiClient(
         return executeJson(req)
     }
 
+    suspend fun resumeVideos(): OkResponse {
+        val req = Request.Builder()
+            .url(buildUrl(listOf("api", "v1", "videos", "resume")))
+            .post(EMPTY_JSON_BODY)
+            .build()
+        return executeJson(req)
+    }
+
     // --- Photos ---
 
     suspend fun photos(

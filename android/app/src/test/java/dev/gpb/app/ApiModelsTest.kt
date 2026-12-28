@@ -131,6 +131,28 @@ class ApiModelsTest {
     }
 
     @Test
+    fun parsesVideoCooldownAndDefaultsInactiveWhenOmitted() {
+        val older = json.decodeFromString<StatusResponse>("""{"version":"0.9.1"}""")
+        assertFalse(older.videoCooldown.active)
+        assertEquals(null, older.videoCooldown.until)
+        assertEquals("", older.videoCooldown.reason)
+
+        val inactive = json.decodeFromString<StatusResponse>(
+            """{"version":"0.9.2","video_cooldown":{"active":false}}"""
+        )
+        assertFalse(inactive.videoCooldown.active)
+        assertEquals(null, inactive.videoCooldown.until)
+        assertEquals("", inactive.videoCooldown.reason)
+
+        val active = json.decodeFromString<StatusResponse>(
+            """{"version":"0.9.2","video_cooldown":{"active":true,"until":"2026-12-29T02:00:00Z","reason":"HTTP 403 restriction"}}"""
+        )
+        assertTrue(active.videoCooldown.active)
+        assertEquals("2026-12-29T02:00:00Z", active.videoCooldown.until)
+        assertEquals("HTTP 403 restriction", active.videoCooldown.reason)
+    }
+
+    @Test
     fun parsesSearchAndPeopleModels() {
         val found = json.decodeFromString<PhotoSearchResponse>(
             """{"items":[{"media_key":"k1"}],"total":1,"has_more":false,"next_offset":1,"indexed":40,"library":50}"""

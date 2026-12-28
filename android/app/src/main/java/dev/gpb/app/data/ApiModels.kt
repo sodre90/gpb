@@ -84,6 +84,13 @@ data class RecognitionStatus(
 )
 
 @Serializable
+data class VideoCooldownStatus(
+    val active: Boolean = false,
+    val until: String? = null,
+    val reason: String = ""
+)
+
+@Serializable
 data class StatusResponse(
     val version: String = "",
     @SerialName("google_session") val googleSession: GoogleSessionStatus = GoogleSessionStatus(),
@@ -91,7 +98,8 @@ data class StatusResponse(
     @SerialName("review_waiting") val reviewWaiting: Int = 0,
     @SerialName("last_run") val lastRun: LastRunStatus? = null,
     val vault: VaultStatusSummary = VaultStatusSummary(),
-    val recognition: RecognitionStatus = RecognitionStatus()
+    val recognition: RecognitionStatus = RecognitionStatus(),
+    @SerialName("video_cooldown") val videoCooldown: VideoCooldownStatus = VideoCooldownStatus()
 )
 
 @Serializable

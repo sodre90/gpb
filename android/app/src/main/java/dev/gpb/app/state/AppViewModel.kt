@@ -14,6 +14,7 @@ import dev.gpb.app.data.PinnedCertificate
 import dev.gpb.app.data.ReviewResponse
 import dev.gpb.app.data.StatusResponse
 import dev.gpb.app.data.VaultStatusResponse
+import dev.gpb.app.data.VideoCooldownStatus
 import dev.gpb.app.net.CertificateInfo
 import dev.gpb.app.net.DownloadProgressState
 import dev.gpb.app.net.DownloadTarget
@@ -73,6 +74,7 @@ data class UiState(
     val status: StatusResponse? = null,
     val statusLoading: Boolean = false,
     val syncStarting: Boolean = false,
+    val resumingVideos: Boolean = false,
 
     // Review queue
     val reviewOpen: Boolean = false,
@@ -400,6 +402,25 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                 handleException(e, "Could not start backup.")
             } finally {
                 _state.update { it.copy(syncStarting = false) }
+            }
+        }
+    }
+
+    fun resumeVideos() {
+        if (_state.value.resumingVideos) return
+        viewModelScope.launch {
+            _state.update { it.copy(resumingVideos = true) }
+            try {
+                app.apiClient.resumeVideos()
+                _state.update { state ->
+                    state.copy(status = state.status?.copy(videoCooldown = VideoCooldownStatus()))
+                }
+                toast("Video downloads resumed for the next backup.")
+                refreshStatus()
+            } catch (e: Throwable) {
+                handleException(e, "Could not resume video downloads.") { resumeVideos() }
+            } finally {
+                _state.update { it.copy(resumingVideos = false) }
             }
         }
     }

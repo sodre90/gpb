@@ -243,6 +243,15 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 		vaultInfo["error"] = "vault status unavailable"
 	}
 
+	videoCooldown := map[string]any{"active": false}
+	if cooldown, err := s.store.VideoCooldown(); err != nil {
+		log.Printf("web: api status video cooldown: %v", err)
+	} else if cooldown.Active(time.Now()) {
+		videoCooldown["active"] = true
+		videoCooldown["until"] = cooldown.Until.UTC().Format(time.RFC3339)
+		videoCooldown["reason"] = cooldown.Reason
+	}
+
 	writeVaultJSON(w, http.StatusOK, map[string]any{
 		"version": version.Current,
 		"google_session": map[string]any{
@@ -268,7 +277,17 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 			"search": s.recognition.SearchEnabled(),
 			"faces":  s.peopleOffered(),
 		},
+		"video_cooldown": videoCooldown,
 	})
+}
+
+func (s *Server) handleAPIResumeVideos(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.ClearVideoCooldown(); err != nil {
+		log.Printf("web: api clearing the video cooldown: %v", err)
+		writeAPIError(w, http.StatusInternalServerError, "could not clear the video cooldown")
+		return
+	}
+	writeVaultJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleAPISync(w http.ResponseWriter, r *http.Request) {
