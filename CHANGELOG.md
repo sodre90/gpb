@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.1 — 2026-12-28
+
+- **Whole folders can be uploaded to the encrypted vault, and each directory becomes a vault
+  album.** Both the unlocked upload box and the locked seal box on `/vault` accept dropped folders
+  and carry a **Choose folder** button alongside the file picker. Subfolders become albums named
+  after their path (such as `Trip / Day 1`), reusing an existing vault album when the name matches
+  and combining with any album selected in the form. Album names travel inside each item's
+  encrypted metadata rather than in plaintext on disk or in redirect addresses, so folders sealed
+  while the vault is locked still land in their albums on the next unlock. OS metadata files such
+  as `.DS_Store`, `Thumbs.db`, `desktop.ini`, `._*` sidecars and `__MACOSX` directories are
+  skipped inside uploaded folders, while individual files you pick directly are kept as before.
+- **`gpb vault add` now accepts directories as well as files**, plus an optional `--album` flag.
+  It walks subdirectories recursively, follows symlinks to regular files while skipping directory
+  cycles, non-regular files and the vault's own directory, and seals each file with its folder
+  album encrypted in the envelope.
+
 ## 0.8.0 — 2026-12-25
 
 - **Every photo can be given a description.** With a chat server whose model can see pictures, gpb
