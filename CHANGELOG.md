@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.9.0 — 2026-12-28
+
+- **Videos now carry their own download limits and a 24-hour restriction guard.** Google Photos
+  can temporarily restrict video downloads for 24 hours under its "Content distribution" policy
+  when an account pulls many large videos in a burst, and retrying against that refusal risks
+  account action. Within the shared worker pool, at most `video_workers` (default `1`) slot
+  downloads videos at a time without starving photos, with a `video_pause` (default `10s`)
+  between video attempts and per-run caps of `max_videos_per_run` (default `50`) and
+  `max_video_bytes_per_run` (default `5 GiB`, counting wire bytes transferred and always admitting
+  at least one video). A separate video restriction breaker — never reset by photo successes —
+  watches for video 403/429 responses, sign-in redirects on anonymous content hosts, HTML refusal
+  pages (checked before `ErrRangeIgnored` can discard a `.part` file), and `pLFTfd` 403 refusals,
+  tripping a persistent SQLite cooldown (`video_cooldown`, default `24h`, or longer if Google
+  sends a longer `Retry-After`) without charging permanent failure counts or deleting partial
+  files. Photos keep backing up during cooldown, every web page shows a live warning banner
+  linking to `/runs` with a **Resume videos now** button (for after verifying the account with
+  Google), the daemon fires a one-time `video_restricted` notification, and Home Assistant gets a
+  `videos_paused` problem sensor.
+- **Photos and videos can be downloaded in `pLFTfd` ZIP batches.** Measured live against Google
+  Photos, multi-item `pLFTfd` serves byte-for-byte original photos, Pixel Motion Photos and videos
+  (including shared-album items without an album ID) in exact request order inside a single
+  `Photos.zip`, slashing request volume by up to 25×. Batch sizes default to `photo_batch_size = 25`
+  and `video_batch_size = 5` (`0` or `1` downloads individually). Every archive is validated for
+  intact central directory, exact entry count (catching Live Photos that expand into two files)
+  and media-kind match before committing; any mismatch, error or existing `.part` resume falls
+  back cleanly to single-item downloads.
+- **Limits edited on `/settings` take effect on the next backup run without a restart.** All new
+  batch and video limit fields live under the **Limits** card, and the runner reloads `[limits]`
+  from `config.toml` at the start of every pass.
+- **`gpb probe --batch` measures multi-item `pLFTfd` downloads live**, streaming ZIP entries from
+  disk to report host, headers (`Content-Length`, `Accept-Ranges`), EXIF, request-order matching
+  and byte-for-byte SHA-256 comparison against backed-up files without touching the pool or
+  database.
+
 ## 0.8.1 — 2026-12-28
 
 - **Whole folders can be uploaded to the encrypted vault, and each directory becomes a vault
