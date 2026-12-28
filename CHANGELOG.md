@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.2 — 2026-12-28
+
+- **The Android app now shows active video download cooldowns and lets you resume them.** When
+  Google has restricted video downloads and gpb is in cooldown, the app's Dashboard shows a
+  warning card with the resume time and reason alongside a **Resume videos now** button (for
+  after verifying the account with Google), while photos keep backing up. The mobile API exposes
+  this as `video_cooldown` in `GET /api/v1/status` and clears it on `POST /api/v1/videos/resume`;
+  older servers omitting the field continue to work as before.
+
 ## 0.9.1 — 2026-12-28
 
 - **Request pacing, video pauses and nightly sync launches now carry jitter** so sustained
