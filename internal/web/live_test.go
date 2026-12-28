@@ -31,6 +31,7 @@ func TestOnlyWhatMovedIsAnnounced(t *testing.T) {
 		"google signed out":  {liveSnapshot{authState: auth.StateAuthRequired}, []string{topicSession}},
 		"a warmup began":     {liveSnapshot{warming: true, authState: auth.StateOK}, []string{topicSession}},
 		"the browser opened": {liveSnapshot{reauthRunning: true, authState: auth.StateOK}, []string{topicSession}},
+		"video cooldown set": {liveSnapshot{videoCooldownUntil: 1700000000, authState: auth.StateOK}, []string{topicRun, topicSession}},
 		"a run and a count": {
 			liveSnapshot{activity: "sync", progress: syncer.Progress{Downloaded: 3}, authState: auth.StateOK},
 			[]string{topicRun, topicProgress},

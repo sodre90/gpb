@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -64,6 +65,7 @@ func (r *Runner) StartSync(reason string) error {
 			report.Outcome, report.Listed, report.Downloaded, report.Failed)
 
 		r.reportIfOutOfDisk(err)
+		r.reportIfVideosRestricted(report)
 		r.relinkAlbums()
 		r.linkRepeatedCopies(ctx)
 		return err
@@ -141,6 +143,19 @@ func (r *Runner) reportIfOutOfDisk(err error) {
 	if errors.Is(err, syncer.ErrDiskFull) {
 		r.report("disk_full", "backup stopped: "+err.Error())
 	}
+}
+
+func (r *Runner) reportIfVideosRestricted(report syncer.Report) {
+	if !report.VideoCooldownTripped {
+		return
+	}
+	until := "the next run"
+	if !report.VideoCooldownUntil.IsZero() {
+		until = report.VideoCooldownUntil.Local().Format("2006-01-02 15:04")
+	}
+	r.report("video_restricted", fmt.Sprintf(
+		"Google restricted video downloads; videos are paused until %s. Photos continue backing up.",
+		until))
 }
 
 func (r *Runner) report(event, message string) {
@@ -293,6 +308,23 @@ func (r *Runner) release() {
 	r.inFlight.Done()
 }
 
+// currentConfig refreshes the run's limits from config.toml so edits saved on the settings page
+// take effect on the very next run without restarting the daemon. Process-lifetime paths such as
+// PhotosDir remain anchored to startup.
+func (r *Runner) currentConfig() config.Config {
+	cfg := r.cfg
+	if cfg.DataDir() == "" {
+		return cfg
+	}
+	reloaded, err := config.Load(cfg.DataDir())
+	if err != nil {
+		log.Printf("daemon: re-reading the config for this run's limits: %v", err)
+		return cfg
+	}
+	cfg.Limits = reloaded.Limits
+	return cfg
+}
+
 // run holds the cross-process lock for the whole pass, not just the setup: the point is to
 // exclude a `podman exec gpb gpb sync` that would otherwise share the pool.
 func (r *Runner) run(ctx context.Context, onFailureToStart func(error),
@@ -304,7 +336,7 @@ func (r *Runner) run(ctx context.Context, onFailureToStart func(error),
 	}
 	defer unlock()
 
-	syncEngine, err := engine.Connect(ctx, r.auth, r.store, engine.Options(r.cfg))
+	syncEngine, err := engine.Connect(ctx, r.auth, r.store, engine.Options(r.currentConfig()))
 	if err != nil {
 		onFailureToStart(err)
 		return err

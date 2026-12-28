@@ -47,6 +47,13 @@ func Options(cfg config.Config) syncer.Options {
 	options.Workers = cfg.Limits.DownloadWorkers
 	options.RequestsPerSecond = cfg.Limits.RequestsPerSecond
 	options.MinFreeBytes = cfg.Limits.MinFreeBytes
+	options.PhotoBatchSize = cfg.Limits.PhotoBatchSize
+	options.VideoBatchSize = cfg.Limits.VideoBatchSize
+	options.VideoWorkers = cfg.Limits.VideoWorkers
+	options.VideoPause = cfg.Limits.VideoPause.Duration
+	options.MaxVideosPerRun = cfg.Limits.MaxVideosPerRun
+	options.MaxVideoBytesPerRun = cfg.Limits.MaxVideoBytesPerRun
+	options.VideoCooldown = cfg.Limits.VideoCooldown.Duration
 	options.Exclusions = vault.NewExclusions(cfg.VaultDataDir())
 	return options
 }

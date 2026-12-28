@@ -6,8 +6,10 @@ import (
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"gpb/internal/gphotos"
 	"gpb/internal/store"
 )
 
@@ -52,56 +54,139 @@ func (s *Syncer) reclaimVanishedFiles() error {
 // that noticed.
 func (s *Syncer) download(ctx context.Context, backlog []store.MediaItem,
 	listingDone <-chan struct{}, report Report) (Report, error) {
+	return s.downloadWithGuard(ctx, backlog, listingDone, report, newVideoGuard(s.options, s.store))
+}
+
+func (s *Syncer) downloadWithGuard(ctx context.Context, backlog []store.MediaItem,
+	listingDone <-chan struct{}, report Report, vg *videoGuard) (Report, error) {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	breaker := NewBreaker(s.options.BreakerThreshold)
-	work := make(chan store.MediaItem)
+	totalWorkers := max(1, s.options.Workers)
+	videoSlots := min(max(1, s.options.VideoWorkers), totalWorkers)
+	photoWork := make(chan []store.MediaItem)
+	videoWork := make(chan videoJob)
+	var photoBatchDisabled atomic.Bool
+	var videoBatchDisabled atomic.Bool
 
 	var mu sync.Mutex
 	var workers sync.WaitGroup
 
-	for range max(1, s.options.Workers) {
+	recordOutcome := func(item store.MediaItem, size int64, err error) {
+		mu.Lock()
+		switch {
+		case err == nil:
+			report.Downloaded++
+			report.Bytes += size
+			s.live.downloaded.Add(1)
+		case errors.Is(err, errNoFollowedAlbum), errors.Is(err, errExcludedByVault), errors.Is(err, errLocalItem):
+			report.Skipped++
+		case errors.Is(err, errVideoCooldownTripped):
+		default:
+			report.Failed++
+			s.live.failed.Add(1)
+		}
+		mu.Unlock()
+
+		if err == nil {
+			breaker.Succeed()
+			return
+		}
+		if tellsTheBreakerNothing(item, err) {
+			return
+		}
+		if breaker.Fail(err) {
+			log.Printf("syncer: circuit breaker tripped after %d consecutive failures: %v",
+				s.options.BreakerThreshold, err)
+			cancel()
+		}
+	}
+
+	runSingle := func(item store.MediaItem) {
+		size, err := s.downloadOneWithGuard(ctx, item, vg)
+		recordOutcome(item, size, err)
+	}
+
+	runBatch := func(items []store.MediaItem) {
+		if len(items) == 0 {
+			return
+		}
+		if items[0].IsVideo {
+			defer vg.finishVideo()
+		}
+		if len(items) == 1 {
+			runSingle(items[0])
+			return
+		}
+		s.downloadBatch(ctx, items, vg, &photoBatchDisabled, &videoBatchDisabled, runSingle, recordOutcome)
+	}
+
+	for range videoSlots {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for item := range work {
-				size, err := s.downloadOne(ctx, item)
-
-				mu.Lock()
-				switch {
-				case err == nil:
-					report.Downloaded++
-					report.Bytes += size
-					s.live.downloaded.Add(1)
-				case errors.Is(err, errNoFollowedAlbum), errors.Is(err, errExcludedByVault), errors.Is(err, errLocalItem):
-					report.Skipped++
-				default:
-					report.Failed++
-					s.live.failed.Add(1)
+			vCh, pCh := videoWork, photoWork
+			for vCh != nil || pCh != nil {
+				if vCh != nil {
+					select {
+					case job, ok := <-vCh:
+						if !ok {
+							vCh = nil
+							continue
+						}
+						<-job.ready
+						runBatch(job.items)
+						continue
+					default:
+					}
 				}
-				mu.Unlock()
-
-				if err == nil {
-					breaker.Succeed()
-					continue
-				}
-				if tellsTheBreakerNothing(item, err) {
-					continue
-				}
-				if breaker.Fail(err) {
-					log.Printf("syncer: circuit breaker tripped after %d consecutive failures: %v",
-						s.options.BreakerThreshold, err)
-					cancel()
+				select {
+				case job, ok := <-vCh:
+					if !ok {
+						vCh = nil
+						continue
+					}
+					<-job.ready
+					runBatch(job.items)
+				case items, ok := <-pCh:
+					if !ok {
+						pCh = nil
+						continue
+					}
+					runBatch(items)
 				}
 			}
 		}()
 	}
 
-	noRoom := s.feed(ctx, work, backlog, listingDone)
-	close(work)
+	for range totalWorkers - videoSlots {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for items := range photoWork {
+				runBatch(items)
+			}
+		}()
+	}
+
+	noRoom := s.feed(ctx, photoWork, videoWork, videoSlots, backlog, listingDone, vg, &photoBatchDisabled, &videoBatchDisabled)
+	close(photoWork)
+	close(videoWork)
 	workers.Wait()
+
+	report.VideosDownloaded = vg.downloaded()
+	report.VideoBytes = vg.bytes()
+	report.VideoCooldownUntil = vg.cooldownEnd()
+	report.VideoCooldownTripped = vg.tripped()
+	if !vg.isInCooldown() && vg.hitCap() {
+		if pendingVideos, err := s.store.CountPendingVideos(s.options.MaxItemFailures); err != nil {
+			log.Printf("syncer: counting pending videos: %v", err)
+		} else if pendingVideos > 0 {
+			report.VideosCapped = true
+		}
+	}
 
 	switch {
 	case breaker.Tripped() != nil:
@@ -116,26 +201,41 @@ func (s *Syncer) download(ctx context.Context, backlog []store.MediaItem,
 	return report, nil
 }
 
+func (s *Syncer) pendingBatch(vg *videoGuard) ([]store.MediaItem, error) {
+	if vg.videosPaused() {
+		return s.store.PendingWithoutVideos(s.options.MaxItemFailures, s.options.MaxItemsPerRun)
+	}
+	return s.store.Pending(s.options.MaxItemFailures, s.options.MaxItemsPerRun)
+}
+
+// videoJob pairs a queued video batch with a gate closed right after the feeder records the
+// batch as started, so a fast worker can never run finishVideo before startVideos.
+type videoJob struct {
+	items []store.MediaItem
+	ready chan struct{}
+}
+
 // feed hands the workers everything this run owes. The work list is not known when the run
 // starts, because the listing is still discovering it, so the feeder goes back to the store
 // whenever it has handed out everything it was given. It stops once a query taken after the
 // listing ended turns up nothing the workers have not already been offered.
-func (s *Syncer) feed(ctx context.Context, work chan<- store.MediaItem,
-	backlog []store.MediaItem, listingDone <-chan struct{}) error {
+func (s *Syncer) feed(ctx context.Context, photoWork chan<- []store.MediaItem, videoWork chan<- videoJob,
+	videoSlots int, backlog []store.MediaItem, listingDone <-chan struct{}, vg *videoGuard,
+	photoBatchDisabled, videoBatchDisabled *atomic.Bool) error {
 
 	offered := map[string]bool{}
 	batch, listingOver := backlog, false
 	s.noteOwed(len(batch))
 
 	for {
-		fresh, err := s.offer(ctx, work, batch, offered)
+		fresh, waited, err := s.offer(ctx, photoWork, videoWork, videoSlots, batch, offered, listingDone, listingOver, vg, photoBatchDisabled, videoBatchDisabled)
 		if err != nil {
 			return err
 		}
 		if len(offered) >= s.options.MaxItemsPerRun || ctx.Err() != nil {
 			return nil
 		}
-		if fresh == 0 {
+		if fresh == 0 && !waited {
 			if listingOver {
 				return nil
 			}
@@ -147,7 +247,7 @@ func (s *Syncer) feed(ctx context.Context, work chan<- store.MediaItem,
 		// Sampled before the query, so that a listing which ends during the query is treated as
 		// still running and gets one more look. The other order would drop whatever it wrote last.
 		listingOver = hasClosed(listingDone)
-		if batch, err = s.store.Pending(s.options.MaxItemFailures, s.options.MaxItemsPerRun); err != nil {
+		if batch, err = s.pendingBatch(vg); err != nil {
 			log.Printf("syncer: could not re-read the work list: %v", err)
 			return nil
 		}
@@ -155,36 +255,151 @@ func (s *Syncer) feed(ctx context.Context, work chan<- store.MediaItem,
 	}
 }
 
-// offer hands out the items of one batch that have not been handed out already, and reports how
-// many those were. A batch with nothing fresh in it means the store holds nothing the workers
-// have not already been given — items in flight come back from Pending until they finish.
-func (s *Syncer) offer(ctx context.Context, work chan<- store.MediaItem,
-	batch []store.MediaItem, offered map[string]bool) (int, error) {
+func takeBatch(items []store.MediaItem, maxSize int, batchAllowed bool, tempDir string) (chunk, rest []store.MediaItem) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if !batchAllowed || maxSize <= 1 || store.IsLocalKey(items[0].MediaKey) || hasPartFile(tempDir, items[0].MediaKey) {
+		return items[:1], items[1:]
+	}
+	limit := min(maxSize, len(items))
+	end := 1
+	for end < limit {
+		if store.IsLocalKey(items[end].MediaKey) || hasPartFile(tempDir, items[end].MediaKey) {
+			break
+		}
+		end++
+	}
+	return items[:end], items[end:]
+}
 
-	fresh := 0
+// offer splits one batch into photos and videos and dispatches them while respecting video
+// pacing, concurrency, and cooldown without letting paused videos starve photos.
+func (s *Syncer) offer(ctx context.Context, photoWork chan<- []store.MediaItem, videoWork chan<- videoJob,
+	videoSlots int, batch []store.MediaItem, offered map[string]bool,
+	listingDone <-chan struct{}, listingOver bool, vg *videoGuard,
+	photoBatchDisabled, videoBatchDisabled *atomic.Bool) (fresh int, waited bool, err error) {
+
+	_, canBatch := s.source.(BatchSource)
+	var photos, videos []store.MediaItem
+	paused := vg.videosPaused()
 	for _, item := range batch {
 		if offered[item.MediaKey] {
 			continue
 		}
-		if len(offered) >= s.options.MaxItemsPerRun {
-			return fresh, nil
+		if item.IsVideo {
+			if !paused {
+				videos = append(videos, item)
+			}
+			continue
 		}
-		// The feeder is the one place that sees every item before it is fetched, and it is single
-		// threaded, so the space check belongs here rather than in each worker.
-		if noRoom := s.roomToContinue(); noRoom != nil {
-			log.Printf("syncer: stopping this run: %v", noRoom)
-			return fresh, noRoom
+		photos = append(photos, item)
+	}
+
+	for len(photos) > 0 || (len(videos) > 0 && !vg.videosPaused()) {
+		remainingItems := s.options.MaxItemsPerRun - len(offered)
+		if remainingItems <= 0 || ctx.Err() != nil {
+			return fresh, false, nil
+		}
+
+		var photoCh chan<- []store.MediaItem
+		var nextPhotoBatch, photoTail []store.MediaItem
+		if len(photos) > 0 {
+			photoMax := min(s.options.PhotoBatchSize, remainingItems)
+			photoBatchAllowed := canBatch && !photoBatchDisabled.Load() && !vg.isInCooldown()
+			nextPhotoBatch, photoTail = takeBatch(photos, photoMax, photoBatchAllowed, s.tempDir)
+			photoCh = photoWork
+		}
+
+		var videoCh chan<- videoJob
+		var nextVideoJob videoJob
+		var videoTail []store.MediaItem
+		var pauseTimer *time.Timer
+		var pauseC <-chan time.Time
+		if len(videos) > 0 && !vg.videosPaused() {
+			ready, wait := vg.canDispatch(videoSlots)
+			switch {
+			case ready:
+				videoMax := min(s.options.VideoBatchSize, remainingItems)
+				if budget, bounded := vg.remainingVideoBudget(); bounded {
+					videoMax = min(videoMax, budget)
+				}
+				var nextVideoBatch []store.MediaItem
+				videoBatchAllowed := canBatch && !videoBatchDisabled.Load()
+				nextVideoBatch, videoTail = takeBatch(videos, videoMax, videoBatchAllowed, s.tempDir)
+				videoCh = videoWork
+				nextVideoJob = videoJob{items: nextVideoBatch, ready: make(chan struct{})}
+			case wait > 0:
+				pauseTimer = time.NewTimer(wait)
+				pauseC = pauseTimer.C
+			}
+		}
+
+		if photoCh != nil || videoCh != nil {
+			// The feeder is the one place that sees every item before it is fetched, and it is
+			// single threaded, so the space check belongs here rather than in each worker.
+			if noRoom := s.roomToContinue(); noRoom != nil {
+				stopTimer(pauseTimer)
+				log.Printf("syncer: stopping this run: %v", noRoom)
+				return fresh, false, noRoom
+			}
+		}
+
+		var refreshTimer *time.Timer
+		var refreshC <-chan time.Time
+		var listDoneC <-chan struct{}
+		if len(photos) == 0 && !listingOver {
+			refreshTimer = time.NewTimer(s.options.AskAgainAfter)
+			refreshC = refreshTimer.C
+			listDoneC = listingDone
 		}
 
 		select {
-		case work <- item:
-			offered[item.MediaKey] = true
-			fresh++
+		case photoCh <- nextPhotoBatch:
+			for _, item := range nextPhotoBatch {
+				offered[item.MediaKey] = true
+			}
+			photos = photoTail
+			fresh += len(nextPhotoBatch)
+		case videoCh <- nextVideoJob:
+			for _, item := range nextVideoJob.items {
+				offered[item.MediaKey] = true
+			}
+			videos = videoTail
+			vg.startVideos(len(nextVideoJob.items))
+			close(nextVideoJob.ready)
+			fresh += len(nextVideoJob.items)
+		case <-pauseC:
+		case <-vg.changed():
+		case <-refreshC:
+			stopTimer(pauseTimer)
+			stopTimer(refreshTimer)
+			return fresh, true, nil
+		case <-listDoneC:
+			stopTimer(pauseTimer)
+			stopTimer(refreshTimer)
+			return fresh, true, nil
 		case <-ctx.Done():
-			return fresh, nil
+			stopTimer(pauseTimer)
+			stopTimer(refreshTimer)
+			return fresh, false, nil
+		}
+		stopTimer(pauseTimer)
+		stopTimer(refreshTimer)
+	}
+	return fresh, !paused && vg.videosPaused(), nil
+}
+
+func stopTimer(timer *time.Timer) {
+	if timer == nil {
+		return
+	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
 		}
 	}
-	return fresh, nil
 }
 
 // waitBeforeAskingAgain paces the feeder when the workers have run dry but the listing has not
@@ -218,11 +433,18 @@ var (
 	errLocalItem       = errors.New("local items are never downloaded from Google")
 )
 
-// downloadOne retries a single item with backoff. It records the outcome in the store before
-// returning, so a crash between here and the end of the run does not lose the fact.
 func (s *Syncer) downloadOne(ctx context.Context, item store.MediaItem) (int64, error) {
+	return s.downloadOneWithGuard(ctx, item, nil)
+}
+
+// downloadOneWithGuard retries a single item with backoff. It records the outcome in the store before
+// returning, so a crash between here and the end of the run does not lose the fact.
+func (s *Syncer) downloadOneWithGuard(ctx context.Context, item store.MediaItem, vg *videoGuard) (int64, error) {
 	if store.IsLocalKey(item.MediaKey) {
 		return 0, errLocalItem
+	}
+	if item.IsVideo && vg != nil && vg.isInCooldown() {
+		return 0, errVideoCooldownTripped
 	}
 	albumID, err := s.store.AlbumForItem(item.MediaKey)
 	if err != nil {
@@ -242,13 +464,29 @@ func (s *Syncer) downloadOne(ctx context.Context, item store.MediaItem) (int64, 
 	var lastErr error
 	for attempt := range max(1, s.options.MaxAttempts) {
 		if attempt > 0 {
-			if err := s.pause(ctx, s.options.Backoff.Delay(attempt-1, retryAfterOf(lastErr))); err != nil {
+			delay := s.options.Backoff.Delay(attempt-1, retryAfterOf(lastErr))
+			if item.IsVideo && vg != nil {
+				if err := s.pauseVideo(ctx, delay, vg); err != nil {
+					if errors.Is(err, errVideoCooldownTripped) {
+						s.revertToDiscovered(item.MediaKey)
+						return 0, errVideoCooldownTripped
+					}
+					return 0, s.recordFailure(ctx, item.MediaKey, err)
+				}
+			} else if err := s.pause(ctx, delay); err != nil {
 				return 0, s.recordFailure(ctx, item.MediaKey, err)
 			}
 		}
+		if item.IsVideo && vg != nil && vg.isInCooldown() {
+			s.revertToDiscovered(item.MediaKey)
+			return 0, errVideoCooldownTripped
+		}
 
-		result, err := s.fetch(ctx, item, permissionAlbum(albumID), flight)
+		result, err := s.fetchWithGuard(ctx, item, permissionAlbum(albumID), flight, vg)
 		if err == nil {
+			if item.IsVideo && vg != nil {
+				vg.noteSuccess()
+			}
 			return result.Size, s.recordSuccess(item, result)
 		}
 		if errors.Is(err, errExcludedByVault) {
@@ -259,10 +497,38 @@ func (s *Syncer) downloadOne(ctx context.Context, item store.MediaItem) (int64, 
 		if !Retryable(err) {
 			break
 		}
+		if errors.Is(err, gphotos.ErrSignedURLRejected) && attempt >= 1 {
+			break
+		}
+		if item.IsVideo && isVideoRestrictionError(err) && retryAfterOf(err) >= time.Hour {
+			break
+		}
 		log.Printf("syncer: attempt %d for an item failed, will retry: %v", attempt+1, err)
 	}
 
+	if item.IsVideo && vg != nil && ctx.Err() == nil {
+		if isVideoRestrictionError(lastErr) {
+			inCooldown, trippedNow := vg.noteRestrictionFailure(lastErr)
+			if inCooldown {
+				if trippedNow {
+					log.Printf("syncer: video cooldown tripped: %v", lastErr)
+				}
+				s.revertToDiscovered(item.MediaKey)
+				return 0, errVideoCooldownTripped
+			}
+		} else if vg.isInCooldown() && Retryable(lastErr) {
+			s.revertToDiscovered(item.MediaKey)
+			return 0, errVideoCooldownTripped
+		}
+	}
+
 	return 0, s.recordFailure(ctx, item.MediaKey, lastErr)
+}
+
+func (s *Syncer) revertToDiscovered(mediaKey string) {
+	if err := s.store.SetItemState(mediaKey, store.StateDiscovered); err != nil {
+		log.Printf("syncer: could not revert item to discovered: %v", err)
+	}
 }
 
 // permissionAlbum is what the download RPC is told to check the item against. The library is
@@ -323,6 +589,20 @@ func (s *Syncer) pause(ctx context.Context, delay time.Duration) error {
 	select {
 	case <-timer.C:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Syncer) pauseVideo(ctx context.Context, delay time.Duration, vg *videoGuard) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return nil
+	case <-vg.cooldownDone():
+		return errVideoCooldownTripped
 	case <-ctx.Done():
 		return ctx.Err()
 	}

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"gpb/internal/auth"
 	"gpb/internal/store"
@@ -91,6 +92,7 @@ type sessionBanner struct {
 	Level   string
 	Message string
 	Action  string
+	Href    string
 }
 
 // page is the frame every authenticated page shares: where the user is, what is waiting, and
@@ -200,6 +202,17 @@ func (s *Server) sessionBanner() *sessionBanner {
 			Message: "The last run stopped because Google changed something in its responses. " +
 				"Nothing already backed up is affected, but new photos are not being fetched.",
 			Action: "Check the session",
+		}
+	}
+
+	if cooldown, err := s.store.VideoCooldown(); err == nil && cooldown.Active(time.Now()) {
+		return &sessionBanner{
+			Level: "warn",
+			Message: fmt.Sprintf(
+				"Google restricted video downloads — videos are paused until %s while photos continue backing up.",
+				humanTime(cooldown.Until)),
+			Action: "Open Activity",
+			Href:   "/runs",
 		}
 	}
 	return nil

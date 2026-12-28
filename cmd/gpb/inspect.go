@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // maxScannedBody bounds how much of a served file is read into memory to look inside it. Stills
@@ -32,8 +34,16 @@ type Body struct {
 }
 
 type ZipEntry struct {
-	Name string
-	Size uint64
+	Name       string
+	Size       uint64
+	Compressed uint64
+	Method     uint16
+	Modified   time.Time
+	Comment    string
+	ExtraLen   int
+	SHA256     string
+	Kind       string
+	HasExif    bool
 }
 
 func inspectFile(path string) (Body, error) {
@@ -46,6 +56,15 @@ func inspectFile(path string) (Body, error) {
 		return Body{}, err
 	}
 	body := Body{Size: info.Size(), SHA256: digest}
+
+	// Inspect ZIPs directly from disk regardless of total archive size so a multi-item batch
+	// containing large videos does not get skipped or loaded wholly into memory.
+	if header, err := readHeader(path, 12); err == nil && kindOf(header) == "ZIP" {
+		body.Kind = "ZIP"
+		body.ZipEntries, err = zipEntries(path)
+		return body, err
+	}
+
 	if info.Size() > maxScannedBody {
 		body.Kind = "too large to look inside"
 		return body, nil
@@ -58,13 +77,25 @@ func inspectFile(path string) (Body, error) {
 	body.Kind = kindOf(content)
 
 	switch body.Kind {
-	case "ZIP":
-		body.ZipEntries, err = zipEntries(path)
 	case "JPEG", "HEIC":
 		body.DeclaresMotion, body.DeclaredVideoLength = declaredMotionVideo(content)
 		body.CarriesVideo = carriesEmbeddedVideo(content)
 	}
-	return body, err
+	return body, nil
+}
+
+func readHeader(path string, n int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	read, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, err
+	}
+	return buf[:read], nil
 }
 
 func sha256OfFile(path string) (string, error) {
@@ -84,7 +115,9 @@ func kindOf(content []byte) string {
 	switch {
 	case bytes.HasPrefix(content, []byte{0xFF, 0xD8, 0xFF}):
 		return "JPEG"
-	case bytes.HasPrefix(content, []byte("PK\x03\x04")):
+	case bytes.HasPrefix(content, []byte("PK\x03\x04")),
+		bytes.HasPrefix(content, []byte("PK\x05\x06")),
+		bytes.HasPrefix(content, []byte("PK\x07\x08")):
 		return "ZIP"
 	case bytes.HasPrefix(content, []byte("\x89PNG")):
 		return "PNG"
@@ -117,9 +150,66 @@ func zipEntries(path string) ([]ZipEntry, error) {
 
 	entries := make([]ZipEntry, 0, len(archive.File))
 	for _, file := range archive.File {
-		entries = append(entries, ZipEntry{Name: file.Name, Size: file.UncompressedSize64})
+		entry := ZipEntry{
+			Name:       file.Name,
+			Size:       file.UncompressedSize64,
+			Compressed: file.CompressedSize64,
+			Method:     file.Method,
+			Modified:   file.Modified,
+			Comment:    file.Comment,
+			ExtraLen:   len(file.Extra),
+		}
+		if err := inspectZipEntry(file, &entry); err != nil {
+			return nil, fmt.Errorf("reading zip entry %q: %w", file.Name, err)
+		}
+		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+func inspectZipEntry(file *zip.File, entry *ZipEntry) error {
+	rc, err := file.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+
+	digest := sha256.New()
+	prefix := &limitedBuffer{limit: 4096}
+	n, err := io.Copy(io.MultiWriter(digest, prefix), rc)
+	if err != nil {
+		return err
+	}
+	if entry.Size == 0 && n > 0 {
+		entry.Size = uint64(n)
+	}
+	entry.SHA256 = hex.EncodeToString(digest.Sum(nil))
+	entry.Kind = kindOf(prefix.buf)
+	entry.HasExif = entry.Kind == "JPEG" && bytes.Contains(prefix.buf, []byte("Exif"))
+	return nil
+}
+
+type limitedBuffer struct {
+	buf   []byte
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if remaining := b.limit - len(b.buf); remaining > 0 {
+		b.buf = append(b.buf, p[:min(len(p), remaining)]...)
+	}
+	return len(p), nil
+}
+
+func zipMethodName(method uint16) string {
+	switch method {
+	case zip.Store:
+		return "store"
+	case zip.Deflate:
+		return "deflate"
+	default:
+		return fmt.Sprintf("method-%d", method)
+	}
 }
 
 var motionPhotoFlag = regexp.MustCompile(`GCamera:(MotionPhoto|MicroVideo)="1"`)

@@ -18,6 +18,14 @@
      and re-rendering fifty rows every second to learn that would be a waste of both ends. */}}
 {{define "runhistory"}}
 <div id="live-history" data-live="run" data-live-src="/live/runs/history">
+{{with .VideoCooldown}}
+<section class="card">
+  <h2>Video downloads paused</h2>
+  <p>Google restricted video downloads, so gpb is skipping videos until <strong>{{.Until}}</strong> while photos continue backing up.</p>
+  {{with .Reason}}<p class="small muted wrap">Last reason: {{.}}</p>{{end}}
+  <form method="post" action="/runs/resume-videos"><button type="submit">Resume videos now</button></form>
+</section>
+{{end}}
 {{if .History}}
 <h2>History</h2>
 <table class="runs">

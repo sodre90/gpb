@@ -53,6 +53,41 @@
        <code>40</code> is 40 GB; <code>0</code> keeps nothing back and lets a backup fill the
        disk</span>
   </p>
+  <p>
+    <label for="photo_batch_size">Photo batch size</label>
+    <input type="text" id="photo_batch_size" name="photo_batch_size" value="{{.PhotoBatchSize}}" size="4">
+    <span class="small muted">photos fetched per ZIP archive; <code>0</code> or <code>1</code> downloads photos individually</span>
+  </p>
+  <p>
+    <label for="video_batch_size">Video batch size</label>
+    <input type="text" id="video_batch_size" name="video_batch_size" value="{{.VideoBatchSize}}" size="4">
+    <span class="small muted">videos fetched per ZIP archive; <code>0</code> or <code>1</code> downloads videos individually</span>
+  </p>
+  <p>
+    <label for="video_workers">Video workers</label>
+    <input type="text" id="video_workers" name="video_workers" value="{{.VideoWorkers}}" size="4">
+    <span class="small muted">at most this many videos download at once within the worker pool</span>
+  </p>
+  <p>
+    <label for="video_pause">Pause between videos</label>
+    <input type="text" id="video_pause" name="video_pause" value="{{.VideoPause}}" size="8">
+    <span class="small muted">a duration, such as 10s, between video download attempts</span>
+  </p>
+  <p>
+    <label for="max_videos_per_run">Max videos per run</label>
+    <input type="text" id="max_videos_per_run" name="max_videos_per_run" value="{{.MaxVideosPerRun}}" size="6">
+    <span class="small muted">use <code>0</code> for no limit</span>
+  </p>
+  <p>
+    <label for="max_video_bytes_per_run">Max video bytes per run</label>
+    <input type="text" id="max_video_bytes_per_run" name="max_video_bytes_per_run" value="{{.MaxVideoBytesPerRun}}" size="10">
+    <span class="small muted">a bare number is GB; <code>0</code> removes the cap</span>
+  </p>
+  <p>
+    <label for="video_cooldown">Video cooldown</label>
+    <input type="text" id="video_cooldown" name="video_cooldown" value="{{.VideoCooldown}}" size="8">
+    <span class="small muted">how long to pause videos after Google restricts video downloads, such as 24h</span>
+  </p>
 </section>
 
 <section class="card">
@@ -327,11 +362,12 @@
 
 <div class="actions">
   <button type="submit" class="primary">Save</button>
-  <p class="small muted">The backup time is read fresh before every check and the broker is
-     dialled again as soon as you save, so both take effect here and now. The keepalive
-     interval, the limits, the thumbnail cache, the hook command and the settings for photo search,
-     faces and descriptions are read when the daemon starts, so those wait for a restart, which is a button at
-     the foot of this page — as does encryption, which is the one to remember: afterwards this page answers on a different scheme
+  <p class="small muted">The backup time is read fresh before every check, the limits are read
+     fresh before every backup run, and the broker is dialled again as soon as you save, so all
+     three take effect without a restart. The keepalive interval, the thumbnail cache, the hook
+     command and the settings for photo search, faces and descriptions are read when the daemon
+     starts, so those wait for a restart, which is a button at the foot of this page — as does
+     encryption, which is the one to remember: afterwards this page answers on a different scheme
      from the one you are reading it over.</p>
 </div>
 </form>
@@ -345,9 +381,9 @@
 <section class="card">
   <h2>Restart</h2>
   {{if .CanRestart}}
-    <p class="muted">gpb reads its schedule, its limits, its search, face and description services and
-       its encryption setting once, when it starts. This is how a saved change of any of those takes
-       effect.</p>
+    <p class="muted">gpb reads its keepalive interval, its thumbnail cache, its search, face and
+       description services and its encryption setting once, when it starts. This is how a saved
+       change of any of those takes effect.</p>
     {{with .Activity}}
       <p class="state bad">A backup is running — {{.}}. Restarting stops it where it is; the next
          run carries on from there rather than starting the album again.</p>

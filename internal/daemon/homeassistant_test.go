@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"gpb/internal/auth"
+	"gpb/internal/config"
 	"gpb/internal/store"
 )
 
@@ -72,5 +74,28 @@ func TestSwitchingTheLibraryFromADashboardKeepsTheRestOfItsInstruction(t *testin
 	saved.Mode = store.SyncAll
 	if got := library.LibraryInstruction(); got != saved {
 		t.Errorf("the library reads %+v after the switch, want %+v", got, saved)
+	}
+}
+
+func TestSnapshotReportsVideosPausedDuringActiveCooldown(t *testing.T) {
+	daemon := scheduledDaemon(t, "03:30")
+	daemon.auth = auth.NewManager(t.TempDir(), config.Defaults().Browser)
+	if daemon.Snapshot().VideosPaused {
+		t.Fatal("fresh daemon reported videos paused")
+	}
+
+	now := time.Now()
+	if err := daemon.store.SetVideoCooldown(now.Add(24*time.Hour), "HTTP 403", now); err != nil {
+		t.Fatal(err)
+	}
+	if !daemon.Snapshot().VideosPaused {
+		t.Fatal("active cooldown was not reported as videos_paused")
+	}
+
+	if err := daemon.store.ClearVideoCooldown(); err != nil {
+		t.Fatal(err)
+	}
+	if daemon.Snapshot().VideosPaused {
+		t.Fatal("cleared cooldown still reported as videos_paused")
 	}
 }

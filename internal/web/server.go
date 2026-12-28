@@ -201,6 +201,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /sync", s.requireSession(http.HandlerFunc(s.handleSyncNow)))
 
 	mux.Handle("GET /runs", s.requireSession(http.HandlerFunc(s.handleRuns)))
+	mux.Handle("POST /runs/resume-videos", s.requireSession(http.HandlerFunc(s.handleResumeVideos)))
 
 	mux.Handle("GET /ws", s.requireSessionForFragment(http.HandlerFunc(s.handleLiveSocket)))
 	mux.Handle("GET /live/nav", s.requireSessionForFragment(http.HandlerFunc(s.handleLiveNav)))

@@ -48,6 +48,8 @@ func Retryable(err error) bool {
 		return false
 	case errors.Is(err, gphotos.ErrUnknownContentHost), errors.Is(err, errExcludedByVault):
 		return false
+	case errors.Is(err, gphotos.ErrUnexpectedHTML), errors.Is(err, gphotos.ErrDownloadRestricted):
+		return false
 	case errors.Is(err, gphotos.ErrTruncated), errors.Is(err, gphotos.ErrRangeIgnored):
 		return true
 	case errors.Is(err, gphotos.ErrSignedURLRejected):
@@ -74,7 +76,10 @@ func retryAfterOf(err error) time.Duration {
 // followed album holds it any more, which is decided before any request is made, and an item
 // failing exactly as it failed last time.
 func tellsTheBreakerNothing(item store.MediaItem, err error) bool {
-	return errors.Is(err, errNoFollowedAlbum) || errors.Is(err, errExcludedByVault) || repeatsItsRecordedFailure(item, err)
+	return errors.Is(err, errNoFollowedAlbum) ||
+		errors.Is(err, errExcludedByVault) ||
+		errors.Is(err, errVideoCooldownTripped) ||
+		repeatsItsRecordedFailure(item, err)
 }
 
 // repeatsItsRecordedFailure is a failure that is evidence about one item and none about the far

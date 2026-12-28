@@ -1,6 +1,7 @@
 package gphotos
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -50,6 +51,13 @@ var ErrTruncated = errors.New("the download ended before the advertised length")
 // redirect, and the client must not decide on the fly whether to hand it the session.
 var ErrUnknownContentHost = errors.New("google minted a download URL on an unrecognised host")
 
+// ErrUnexpectedHTML means the content host returned an HTML document instead of the media file.
+var ErrUnexpectedHTML = errors.New("the content host served an HTML page instead of a file")
+
+// ErrDownloadRestricted means VrseUb answered normally (proving the session is alive) and pLFTfd
+// then refused with HTTP 403.
+var ErrDownloadRestricted = errors.New("google refused to mint a download URL for this item")
+
 // contentHosts maps each host VrseUb and pLFTfd mint download URLs on to whether it demands
 // the Google session on top of the URL's own signature.
 //
@@ -64,10 +72,12 @@ var contentHosts = map[string]bool{
 }
 
 type Download struct {
-	Filename    string
-	ContentType string
-	Size        int64
-	Resumed     bool
+	Filename      string
+	ContentType   string
+	Size          int64
+	ContentLength int64
+	AcceptRanges  string
+	Resumed       bool
 }
 
 // Announcer is an optional upgrade for the writer Fetch streams into: a writer that implements
@@ -101,7 +111,30 @@ func (c *Client) DownloadURL(ctx context.Context, mediaKey, albumID string) (str
 func (c *Client) fallbackDownloadURL(ctx context.Context, mediaKey string) (string, error) {
 	payload, err := c.call(ctx, fallbackDownloadURLRPC, []any{[]any{mediaKey}}, "/photo/"+mediaKey)
 	if err != nil {
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusForbidden {
+			return "", fmt.Errorf("%w: VrseUb minted no URL, and asking %s for one failed: %w",
+				ErrDownloadRestricted, fallbackDownloadURLRPC, err)
+		}
 		return "", fmt.Errorf("VrseUb minted no URL, and asking %s for one failed: %w", fallbackDownloadURLRPC, err)
+	}
+	return signedURLAt(rootOf(payload, fallbackDownloadURLRPC).at(fallbackDownloadURLIndex))
+}
+
+// BatchDownloadURL asks pLFTfd for a single signed URL covering multiple items together (the
+// multi-select Download path in the Google Photos web app). albumID is optional and only sets
+// the request's source-path when non-empty.
+func (c *Client) BatchDownloadURL(ctx context.Context, mediaKeys []string, albumID string) (string, error) {
+	if len(mediaKeys) == 0 {
+		return "", errors.New("at least one media key is required for a batch download")
+	}
+	sourcePath := "/"
+	if albumID != "" {
+		sourcePath = "/album/" + albumID
+	}
+	payload, err := c.call(ctx, fallbackDownloadURLRPC, []any{mediaKeys}, sourcePath)
+	if err != nil {
+		return "", err
 	}
 	return signedURLAt(rootOf(payload, fallbackDownloadURLRPC).at(fallbackDownloadURLIndex))
 }
@@ -145,9 +178,21 @@ func (c *Client) DownloadOriginal(ctx context.Context, mediaKey, albumID string,
 	return c.Fetch(ctx, signed, offset, w)
 }
 
+// DownloadBatch mints a multi-item pLFTfd ZIP URL and streams the archive into w.
+// Unlike fallbackDownloadURL, a 403 from BatchDownloadURL stays ErrSessionRejected rather than
+// ErrDownloadRestricted so callers can fall back to VrseUb and tell a dead session apart from
+// a pLFTfd-only restriction.
+func (c *Client) DownloadBatch(ctx context.Context, mediaKeys []string, w io.Writer) (Download, error) {
+	signed, err := c.BatchDownloadURL(ctx, mediaKeys, "")
+	if err != nil {
+		return Download{}, err
+	}
+	return c.Fetch(ctx, signed, 0, w)
+}
+
 // Fetch streams a signed URL into w, optionally resuming from a byte offset.
 func (c *Client) Fetch(ctx context.Context, signedURL string, offset int64, w io.Writer) (Download, error) {
-	transport, err := c.transportFor(signedURL)
+	transport, usesSession, err := c.transportFor(signedURL)
 	if err != nil {
 		return Download{}, err
 	}
@@ -160,7 +205,7 @@ func (c *Client) Fetch(ctx context.Context, signedURL string, offset int64, w io
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, signedURL, nil)
 	if err != nil {
-		return Download{}, err
+		return Download{}, withoutAddress(err)
 	}
 	request.Header.Set("User-Agent", c.userAgent)
 	if offset > 0 {
@@ -173,8 +218,24 @@ func (c *Client) Fetch(ctx context.Context, signedURL string, offset int64, w io
 	}
 	defer response.Body.Close()
 
+	if landedOnSignIn(response) {
+		if usesSession {
+			return Download{}, fmt.Errorf("%w: the download was redirected to the sign-in page", ErrSessionRejected)
+		}
+		return Download{}, fmt.Errorf("%w: %s redirected to the sign-in page", ErrUnexpectedHTML, responseHost(response))
+	}
+
+	if isHTMLContentType(response.Header.Get("Content-Type")) {
+		mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		return Download{}, fmt.Errorf("%w: %s returned %s", ErrUnexpectedHTML, responseHost(response), mediaType)
+	}
+
 	switch {
 	case offset > 0 && response.StatusCode == http.StatusOK:
+		buffered := bufio.NewReaderSize(response.Body, 4096)
+		if peeked, _ := buffered.Peek(512); len(peeked) > 0 && servedAPage(strings.TrimSpace(string(peeked))) {
+			return Download{}, fmt.Errorf("%w: %s returned an HTML document", ErrUnexpectedHTML, responseHost(response))
+		}
 		return Download{}, ErrRangeIgnored
 	case offset > 0 && response.StatusCode != http.StatusPartialContent:
 		return Download{}, contentStatusError(response)
@@ -182,11 +243,20 @@ func (c *Client) Fetch(ctx context.Context, signedURL string, offset int64, w io
 		return Download{}, contentStatusError(response)
 	}
 
+	var body io.Reader = response.Body
+	if offset == 0 {
+		buffered := bufio.NewReaderSize(response.Body, 4096)
+		if peeked, _ := buffered.Peek(512); len(peeked) > 0 && servedAPage(strings.TrimSpace(string(peeked))) {
+			return Download{}, fmt.Errorf("%w: %s returned an HTML document", ErrUnexpectedHTML, responseHost(response))
+		}
+		body = buffered
+	}
+
 	if announcer, ok := w.(Announcer); ok {
 		announcer.Announce(filenameFrom(response), announcedLength(offset, response.ContentLength))
 	}
 
-	written, err := io.Copy(w, response.Body)
+	written, err := io.Copy(w, body)
 	if err != nil {
 		return Download{}, fmt.Errorf("streaming the original after %d bytes: %w", written, err)
 	}
@@ -198,30 +268,32 @@ func (c *Client) Fetch(ctx context.Context, signedURL string, offset int64, w io
 	}
 
 	return Download{
-		Filename:    filenameFrom(response),
-		ContentType: response.Header.Get("Content-Type"),
-		Size:        offset + written,
-		Resumed:     offset > 0,
+		Filename:      filenameFrom(response),
+		ContentType:   response.Header.Get("Content-Type"),
+		Size:          offset + written,
+		ContentLength: response.ContentLength,
+		AcceptRanges:  response.Header.Get("Accept-Ranges"),
+		Resumed:       offset > 0,
 	}, nil
 }
 
 // transportFor withholds the session from any host that does not demand it, and refuses
 // outright to fetch from a host that is not in the table — the alternative would be deciding
 // at runtime whether an unfamiliar host deserves the account's cookies.
-func (c *Client) transportFor(signedURL string) (*http.Client, error) {
+func (c *Client) transportFor(signedURL string) (*http.Client, bool, error) {
 	parsed, err := url.Parse(signedURL)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the URL does not parse", ErrUnknownContentHost)
+		return nil, false, fmt.Errorf("%w: the URL does not parse", ErrUnknownContentHost)
 	}
 
 	needsSession, known := contentHosts[parsed.Host]
 	switch {
 	case !known:
-		return nil, fmt.Errorf("%w: %s", ErrUnknownContentHost, parsed.Host)
+		return nil, false, fmt.Errorf("%w: %s", ErrUnknownContentHost, parsed.Host)
 	case needsSession:
-		return c.downloads, nil
+		return c.downloads, true, nil
 	default:
-		return anonymousTransport, nil
+		return anonymousTransport, false, nil
 	}
 }
 
@@ -232,10 +304,22 @@ var anonymousTransport = &http.Client{}
 func contentStatusError(response *http.Response) error {
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusGone:
-		return fmt.Errorf("%w: HTTP %d", ErrSignedURLRejected, response.StatusCode)
+		return fmt.Errorf("%w: %w", ErrSignedURLRejected, &HTTPError{StatusCode: response.StatusCode, RetryAfter: retryAfter(response)})
 	default:
 		return &HTTPError{StatusCode: response.StatusCode, RetryAfter: retryAfter(response)}
 	}
+}
+
+func isHTMLContentType(header string) bool {
+	mediaType, _, err := mime.ParseMediaType(header)
+	return err == nil && (mediaType == "text/html" || mediaType == "application/xhtml+xml")
+}
+
+func responseHost(response *http.Response) string {
+	if response != nil && response.Request != nil && response.Request.URL != nil && response.Request.URL.Host != "" {
+		return response.Request.URL.Host
+	}
+	return "the content host"
 }
 
 // announcedLength is zero when the server did not say how long the body would be, which the

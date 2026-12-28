@@ -337,7 +337,7 @@ func TestTheStateCarriesWhatTheEntitiesRead(t *testing.T) {
 	}
 	for _, field := range []string{
 		"activity", "running", "backed_up", "remaining", "progress", "downloading", "album",
-		"failed", "last_run_at", "last_outcome", "free_gb", "session_problem", "library",
+		"failed", "last_run_at", "last_outcome", "free_gb", "session_problem", "videos_paused", "library",
 	} {
 		if _, carried := published[field]; !carried {
 			t.Errorf("the state does not carry %q, which an entity reads", field)

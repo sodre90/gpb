@@ -257,3 +257,45 @@ func TestTheNowFragmentCarriesTheCardAloneWhileARunIsInFlight(t *testing.T) {
 		}
 	}
 }
+
+func TestVideoCooldownBannerRunsCardAndManualResume(t *testing.T) {
+	server, _ := testServer(t)
+	handler := server.Handler()
+	cookie := login(t, handler)
+
+	now := time.Now()
+	until := now.Add(24 * time.Hour)
+	if err := server.store.SetVideoCooldown(until, "HTTP 403 restriction", now); err != nil {
+		t.Fatalf("setting video cooldown: %v", err)
+	}
+
+	overview := get(handler, "/", cookie).Body.String()
+	if !strings.Contains(overview, "Google restricted video downloads") || !strings.Contains(overview, `href="/runs"`) {
+		t.Errorf("overview missing video cooldown banner linking to /runs; body:\n%s", overview)
+	}
+
+	runsBody := get(handler, "/runs", cookie).Body.String()
+	for _, want := range []string{"Video downloads paused", "HTTP 403 restriction", `action="/runs/resume-videos"`, "Resume videos now"} {
+		if !strings.Contains(runsBody, want) {
+			t.Errorf("/runs missing %q; body:\n%s", want, runsBody)
+		}
+	}
+
+	rec := postForm(handler, "/runs/resume-videos", nil, cookie)
+	if rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/runs?notice=") {
+		t.Fatalf("POST /runs/resume-videos returned %d Location=%q, want 303 to /runs?notice=...", rec.Code, rec.Header().Get("Location"))
+	}
+
+	cooldown, err := server.store.VideoCooldown()
+	if err != nil {
+		t.Fatalf("reading cooldown after resume: %v", err)
+	}
+	if cooldown.Active(time.Now()) {
+		t.Fatalf("cooldown still active after manual resume: %+v", cooldown)
+	}
+
+	runsAfter := get(handler, "/runs", cookie).Body.String()
+	if strings.Contains(runsAfter, "Video downloads paused") {
+		t.Error("/runs still shows cooldown card after resume")
+	}
+}

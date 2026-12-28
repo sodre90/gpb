@@ -205,6 +205,34 @@ func (s *Store) Pending(maxFailures, limit int) ([]MediaItem, error) {
 		LIMIT ?`, maxFailures, limit)
 }
 
+// PendingWithoutVideos matches Pending except that videos are excluded, so a run limit and the
+// feeder never stall behind paused video downloads.
+func (s *Store) PendingWithoutVideos(maxFailures, limit int) ([]MediaItem, error) {
+	return s.queryItems(`
+		SELECT `+itemColumns+` FROM media_items
+		WHERE state IN ('discovered', 'queued', 'downloading', 'failed')
+		  AND fail_count < ?
+		  AND is_video = 0
+		  AND `+inTheSyncSet+`
+		ORDER BY `+inAFavouriteAlbum+` DESC, captured_at DESC, media_key
+		LIMIT ?`, maxFailures, limit)
+}
+
+// CountPendingVideos counts pending video items in the sync set.
+func (s *Store) CountPendingVideos(maxFailures int) (int, error) {
+	var count int
+	err := s.db.QueryRow(`
+		SELECT COUNT(*) FROM media_items
+		WHERE state IN ('discovered', 'queued', 'downloading', 'failed')
+		  AND fail_count < ?
+		  AND is_video = 1
+		  AND `+inTheSyncSet, maxFailures).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("counting pending videos: %w", err)
+	}
+	return count, nil
+}
+
 // DownloadedInSyncSet lists what this store believes is already on disk and still wanted, so a
 // run can check that belief against the filesystem. Items outside the sync set are left out:
 // a file the user no longer asks for is not missing, it is simply not being kept up.

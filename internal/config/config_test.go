@@ -532,3 +532,64 @@ func TestVerifyPasswordRejectsZeroOrTinyArgonParamsWithoutPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestVideoLimitsDefaultsValidationAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Limits.VideoWorkers != 1 ||
+		cfg.Limits.PhotoBatchSize != 25 ||
+		cfg.Limits.VideoBatchSize != 5 ||
+		cfg.Limits.VideoPause.Duration != 10*time.Second ||
+		cfg.Limits.MaxVideosPerRun != 50 ||
+		cfg.Limits.MaxVideoBytesPerRun != 5<<30 ||
+		cfg.Limits.VideoCooldown.Duration != 24*time.Hour {
+		t.Fatalf("unexpected video/batch limit defaults: %+v", cfg.Limits)
+	}
+
+	cfg.Limits.PhotoBatchSize = 0
+	cfg.Limits.VideoBatchSize = 0
+	cfg.Limits.VideoWorkers = 2
+	cfg.Limits.VideoPause = Duration{0}
+	cfg.Limits.MaxVideosPerRun = 0
+	cfg.Limits.MaxVideoBytesPerRun = 0
+	cfg.Limits.VideoCooldown = Duration{0}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate zero/custom video limits: %v", err)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if reloaded.Limits.PhotoBatchSize != 0 ||
+		reloaded.Limits.VideoBatchSize != 0 ||
+		reloaded.Limits.VideoWorkers != 2 ||
+		reloaded.Limits.VideoPause.Duration != 0 ||
+		reloaded.Limits.MaxVideosPerRun != 0 ||
+		reloaded.Limits.MaxVideoBytesPerRun != 0 ||
+		reloaded.Limits.VideoCooldown.Duration != 0 {
+		t.Fatalf("video/batch limits did not survive round trip: %+v", reloaded.Limits)
+	}
+
+	invalid := map[string]func(*Config){
+		"photo_batch_size < 0":        func(c *Config) { c.Limits.PhotoBatchSize = -1 },
+		"video_batch_size < 0":        func(c *Config) { c.Limits.VideoBatchSize = -1 },
+		"video_workers < 1":           func(c *Config) { c.Limits.VideoWorkers = 0 },
+		"video_pause < 0":             func(c *Config) { c.Limits.VideoPause = Duration{-time.Second} },
+		"max_videos_per_run < 0":      func(c *Config) { c.Limits.MaxVideosPerRun = -1 },
+		"max_video_bytes_per_run < 0": func(c *Config) { c.Limits.MaxVideoBytesPerRun = -1 },
+		"video_cooldown < 0":          func(c *Config) { c.Limits.VideoCooldown = Duration{-time.Hour} },
+	}
+	for name, mutate := range invalid {
+		bad := Defaults()
+		mutate(&bad)
+		if err := bad.Validate(); err == nil {
+			t.Errorf("expected Validate to reject %s", name)
+		}
+	}
+}

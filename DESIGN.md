@@ -2306,3 +2306,101 @@ asked about under the present model and language, with or without success, `wait
 text stored earlier is sent whatever the state. A search is in the address of the page, so it can be
 reloaded and shared between one's own devices, and for the same reason it is in the browser's
 history and in the log of any proxy put in front of gpb.
+
+### Video download restrictions and pacing
+
+Google Photos enforces a "Content distribution" restriction on accounts that pull many large
+videos in a burst, refusing further video downloads for roughly 24 hours while leaving listings
+and photo downloads working. Retrying aggressively against that refusal keeps resetting the
+impression of scraping and charges permanent failure counts against videos that were never
+broken.
+
+To stay well below the trigger and fail safely when it fires anyway, video downloads carry
+their own controls separate from photos:
+
+- **Dedicated pacing and caps.** Inside the shared worker pool, at most `video_workers`
+  (default 1) slots may fetch videos at once, while those same slots still pick up photos when
+  no video is ready and the remaining workers fetch only photos. A quiet period (`video_pause`,
+  default 10s) separates video attempts, and per-run caps (`max_videos_per_run`, default 50;
+  `max_video_bytes_per_run`, default 5 GiB, counting wire bytes actually transferred and always
+  admitting at least one video per run) spread a large video backlog across nights without
+  starving photos.
+- **Hardened failure classification.** `gphotos.Fetch` rejects redirects to the sign-in host
+  (as `ErrSessionRejected` on cookie-bearing hosts like `photos.fife`, and as `ErrUnexpectedHTML`
+  on anonymous hosts like `video-downloads` so the video breaker catches them without a false
+  sign-out) and HTML bodies (by content type and leading markup sniff — checked before
+  `ErrRangeIgnored` so a 200 HTML refusal on a resumed `.part` never deletes staged bytes — and
+  before announcing or writing any bytes) as `ErrUnexpectedHTML`. It preserves `HTTPError`
+  (status code and `Retry-After`) on 401/403/410 responses, and marks a `pLFTfd` 403 following a
+  healthy `VrseUb` response as `ErrDownloadRestricted` while still keeping `ErrSessionRejected`
+  wrapped (and excluding `ErrDownloadRestricted` from `OutcomeAuthRequired`).
+  `ErrSignedURLRejected` retries at most once; `ErrUnexpectedHTML` and `ErrDownloadRestricted`
+  are not retried; a restriction carrying `Retry-After` of an hour or more stops retrying
+  immediately.
+- **Independent video breaker and persistent cooldown.** A separate counter tracks consecutive
+  video restriction failures (`ErrSignedURLRejected`, `ErrUnexpectedHTML`,
+  `ErrDownloadRestricted`, HTTP 429) and is never reset by photo successes. Reaching the
+  threshold (3) or receiving a long `Retry-After` trips a persistent cooldown stored in
+  `video_cooldown` (migration 0023) for at least `video_cooldown` (default 24h) or the server's
+  `Retry-After`, whichever is longer. The tripping video — and any in-flight video finishing
+  after cooldown is active — returns to `discovered` so its `fail_count` is not charged, and
+  does not trip the run's general circuit breaker. Subsequent runs skip videos (querying
+  `PendingWithoutVideos` so `--limit` and the feeder never stall behind them), keep `.part`
+  files intact during staging cleanup, surface a banner linking to `/runs` (with a manual
+  "Resume videos now" action), notify once via the `video_restricted` event, and publish
+  `videos_paused` to Home Assistant.
+
+### Photo and video ZIP batch downloads (`pLFTfd`)
+
+Individual downloads cost one RPC plus one GET per item, which turns a large photo backlog into
+tens of thousands of requests and triggers video bursts more easily. The website's multi-select
+Download path calls `pLFTfd([[k1, k2, ...]])` and returns a single `video-downloads.googleusercontent.com`
+ZIP URL covering all requested items together.
+
+**Live measurements (2026-12-28, `gpb probe --batch`, real Google Photos account):**
+
+- `pLFTfd([[k1, k2, ...]])` with `source-path=/` mints a single `Photos.zip` URL covering photos,
+  videos, Pixel Motion Photos (`.MP.jpg`), and mixed own + shared album items without any album ID.
+- All 4/4 mixed entries matched their individual original downloads byte-for-byte (identical
+  SHA-256), and entries arrived in the exact requested `mediaKeys` order (verified forward,
+  reversed, mixed own + shared, and with duplicate filenames).
+- Duplicate filenames receive a `(1)` suffix while preserving request order.
+- Response headers are `Content-Length: -1` (chunked) and `Accept-Ranges: none` (no byte-range
+  resume; entries are deflate-compressed).
+- **Live Photo expansion:** An iPhone Live Photo (normally a single `Photos.zip`) flattens into
+  two separate entries (`IMG_0138.jpg` + `IMG_0138.mov`) inside a multi-item ZIP, making
+  `len(entries) > len(requested)` and shifting subsequent positional slots if accepted blindly.
+
+**Design and fallback rules:**
+
+- **Optional source upgrade.** `BatchSource` (`DownloadBatch`) is optional on `syncer.Source`;
+  `*gphotos.Client` implements it while existing test fakes stay unchanged. Batching is controlled
+  by `limits.photo_batch_size` (default `25`) and `limits.video_batch_size` (default `5`), where
+  `0` or `1` downloads that kind individually.
+- **Keep resume intact.** `takeBatch` splits consecutive items without a staged `.part` file and
+  without a local key; any item with an existing `.part` file is dispatched singly so Range resume
+  is preserved.
+- **Keep caps, pacing, and cooldown honest.** Photos and videos stay in separate batches. Video
+  batches occupy one `video_workers` slot, pause for `video_pause` after finishing, count wire
+  bytes toward `max_video_bytes_per_run`, and cap batch length by the remaining `max_videos_per_run`
+  and `MaxItemsPerRun` budget. During active video cooldown — or after a photo batch hits a 403,
+  HTML response, or 429 — photo batching turns off for the rest of the run so photos fall back to
+  single-item `VrseUb` (`photos.fife`).
+- **Keep `pLFTfd` 403 distinct.** `BatchDownloadURL` keeps HTTP 403 as `ErrSessionRejected` rather
+  than `ErrDownloadRestricted`, so falling back to single-item `VrseUb` cleanly separates a dead
+  session from a `pLFTfd`-only restriction.
+- **Validate before committing; discard and fall back on any mismatch.** Each batch streams to a
+  `.batchzip` file in `.tmp` (cleaned up automatically by `discardStaleParts` after a crash).
+  Before extracting, the archive must open cleanly, have `len(entries) == len(requested)` (catching
+  Live Photo expansion and missing items), carry a usable sanitized filename on every entry, and
+  pass kind compatibility (rejecting obvious video extensions or container headers at offset 0 —
+  without misclassifying HEIC/AVIF `ftyp` or JPEG Motion Photos — in photo slots, and obvious still
+  extensions in video slots). Validation failures discard the ZIP and fall back to individual
+  downloads. Corrupt entries (`zip.ErrChecksum`, `zip.ErrFormat`, unexpected EOF) fall back only
+  for the uncommitted remainder.
+- **Reuse per-item commit rules.** Extracted entries stream through SHA-256 into `.part` files,
+  respect vault SHA-256 exclusions (skip and forget the excluded item while committing the rest),
+  share duplicate bytes via hardlinks (`commitSharingAHeldCopy`), fsync, and rename atomically into
+  the pool. A video batch returning a restriction with `Retry-After >= 1h` trips the persistent
+  cooldown immediately with zero fallback requests and returns all items in the batch to
+  `discovered` without charging `fail_count`.

@@ -202,29 +202,36 @@ func sameOrigin(r *http.Request) bool {
 }
 
 type liveSnapshot struct {
-	activity      string
-	progress      syncer.Progress
-	authState     auth.State
-	warming       bool
-	reauthRunning bool
-	waitingForYou int
+	activity           string
+	progress           syncer.Progress
+	authState          auth.State
+	warming            bool
+	reauthRunning      bool
+	waitingForYou      int
+	videoCooldownUntil int64
 }
 
 func (s *Server) liveSnapshot() liveSnapshot {
 	status := s.auth.Status()
+	var cooldownUntil int64
+	if cooldown, err := s.store.VideoCooldown(); err == nil && cooldown.Active(time.Now()) {
+		cooldownUntil = cooldown.Until.Unix()
+	}
 	return liveSnapshot{
-		activity:      s.runs.Activity(),
-		progress:      s.runs.Progress(),
-		authState:     status.State,
-		warming:       status.Warming,
-		reauthRunning: s.reauth.Running(),
-		waitingForYou: s.waitingForReview(),
+		activity:           s.runs.Activity(),
+		progress:           s.runs.Progress(),
+		authState:          status.State,
+		warming:            status.Warming,
+		reauthRunning:      s.reauth.Running(),
+		waitingForYou:      s.waitingForReview(),
+		videoCooldownUntil: cooldownUntil,
 	}
 }
 
 func changedTopics(before, after liveSnapshot) []string {
 	var topics []string
-	if before.activity != after.activity {
+	cooldownChanged := before.videoCooldownUntil != after.videoCooldownUntil
+	if before.activity != after.activity || cooldownChanged {
 		topics = append(topics, topicRun)
 	}
 	if !before.progress.Equal(after.progress) {
@@ -232,7 +239,8 @@ func changedTopics(before, after liveSnapshot) []string {
 	}
 	if before.authState != after.authState ||
 		before.warming != after.warming ||
-		before.reauthRunning != after.reauthRunning {
+		before.reauthRunning != after.reauthRunning ||
+		cooldownChanged {
 		topics = append(topics, topicSession)
 	}
 	if before.waitingForYou != after.waitingForYou {

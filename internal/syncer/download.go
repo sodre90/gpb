@@ -32,19 +32,23 @@ type downloaded struct {
 // — it is the only step that makes the file visible in the pool, and it is atomic, so a
 // crash can leave a partial download but never a partial pool entry.
 func (s *Syncer) fetch(ctx context.Context, item store.MediaItem, albumID string, flight *inFlightItem) (downloaded, error) {
+	return s.fetchWithGuard(ctx, item, albumID, flight, nil)
+}
+
+func (s *Syncer) fetchWithGuard(ctx context.Context, item store.MediaItem, albumID string, flight *inFlightItem, vg *videoGuard) (downloaded, error) {
 	part := partPath(s.tempDir, item.MediaKey)
 	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
 		return downloaded{}, fmt.Errorf("preparing the staging directory: %w", err)
 	}
 
-	result, err := s.stream(ctx, item, albumID, part, flight)
+	result, err := s.stream(ctx, item, albumID, part, flight, vg)
 	if errors.Is(err, gphotos.ErrRangeIgnored) {
 		// The server sent the whole file when asked to resume. Appending would interleave two
 		// copies, so the partial is discarded and the item restarts from zero.
 		if removeErr := os.Remove(part); removeErr != nil {
 			return downloaded{}, fmt.Errorf("discarding an unusable partial: %w", removeErr)
 		}
-		result, err = s.stream(ctx, item, albumID, part, flight)
+		result, err = s.stream(ctx, item, albumID, part, flight, vg)
 	}
 	if err != nil {
 		return downloaded{}, err
@@ -84,7 +88,7 @@ func withFilename(item store.MediaItem, served string) store.MediaItem {
 	return item
 }
 
-func (s *Syncer) stream(ctx context.Context, item store.MediaItem, albumID, part string, flight *inFlightItem) (downloaded, error) {
+func (s *Syncer) stream(ctx context.Context, item store.MediaItem, albumID, part string, flight *inFlightItem, vg *videoGuard) (downloaded, error) {
 	offset, digest, err := resumeFrom(part)
 	if err != nil {
 		return downloaded{}, err
@@ -96,8 +100,13 @@ func (s *Syncer) stream(ctx context.Context, item store.MediaItem, albumID, part
 	}
 	defer file.Close()
 
+	var writer io.Writer = io.MultiWriter(file, digest)
+	if item.IsVideo && vg != nil {
+		writer = &countingWriter{inner: writer, add: vg.addBytes}
+	}
+
 	download, err := s.source.DownloadOriginal(ctx, item.MediaKey, albumID, offset,
-		flight.streaming(offset, io.MultiWriter(file, digest)))
+		flight.streaming(offset, writer))
 	if err != nil {
 		return downloaded{}, err
 	}
@@ -190,13 +199,20 @@ func discardStaleParts(tempDir string, keep map[string]bool) (int, error) {
 	return discarded, nil
 }
 
-// isStale holds for every staged link because only a pass holding the run lock stages one, and
-// the staging directory is tidied under that lock before anything is staged.
+const batchZipExtension = ".batchzip"
+
+func hasPartFile(tempDir, mediaKey string) bool {
+	_, err := os.Stat(partPath(tempDir, mediaKey))
+	return err == nil
+}
+
+// isStale holds for every staged link and batch ZIP because only a pass holding the run lock
+// stages them, and the staging directory is tidied under that lock before anything is staged.
 func isStale(name string, keep map[string]bool) bool {
 	switch filepath.Ext(name) {
 	case ".part":
 		return !keep[strings.TrimSuffix(name, ".part")]
-	case stagedLinkExtension:
+	case stagedLinkExtension, batchZipExtension:
 		return true
 	default:
 		return false

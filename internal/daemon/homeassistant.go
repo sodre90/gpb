@@ -51,6 +51,11 @@ func (d *Daemon) Snapshot() homeassistant.State {
 
 	state.Downloading, state.Album = d.whatIsDownloading()
 	state.LastRunAt, state.LastOutcome = d.howTheLastRunEnded()
+	if cooldown, err := d.store.VideoCooldown(); err != nil {
+		log.Printf("home assistant: reading the video cooldown: %v", err)
+	} else {
+		state.VideosPaused = cooldown.Active(time.Now())
+	}
 	return state
 }
 

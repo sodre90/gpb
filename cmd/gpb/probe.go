@@ -24,11 +24,13 @@ import (
 func runProbe(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("probe", flag.ExitOnError)
 	againAfter := flags.Duration("again-after", 0, "fetch the same signed URL again after this long, to see whether it still works")
+	batch := flags.Bool("batch", false, "mint one batch download URL (via pLFTfd) for all named items together and inspect the resulting ZIP")
+	albumID := flags.String("album", "", "optional album id to send as source-path with --batch")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() == 0 {
-		return errors.New("usage: gpb probe [--again-after 30m] <media key or pool file name>...")
+		return errors.New("usage: gpb probe [--batch] [--album <id>] [--again-after 30m] <media key or pool file name>...")
 	}
 
 	cfg, err := config.Load(config.DataDir())
@@ -52,6 +54,13 @@ func runProbe(ctx context.Context, args []string) error {
 		}
 
 		prober := prober{client: client, db: db, againAfter: *againAfter}
+		if *batch {
+			if err := prober.probeBatch(ctx, items, *albumID); err != nil {
+				fmt.Fprintf(stdout, "  failed: %v\n", err)
+			}
+			fmt.Fprintln(stdout)
+			return nil
+		}
 		for _, item := range items {
 			if err := prober.probe(ctx, item); err != nil {
 				fmt.Fprintf(stdout, "  failed: %v\n", err)
@@ -119,6 +128,162 @@ func (p prober) probe(ctx context.Context, item store.MediaItem) error {
 	return nil
 }
 
+func (p prober) probeBatch(ctx context.Context, items []store.MediaItem, albumID string) error {
+	fmt.Fprintf(stdout, "batch probe (%d items)\n", len(items))
+	keys := make([]string, len(items))
+	for i, item := range items {
+		keys[i] = item.MediaKey
+		kind := "photo"
+		if item.IsVideo {
+			kind = "video"
+		}
+		fmt.Fprintf(stdout, "  req #%d       %s  %s (%s, %s)\n",
+			i+1, item.MediaKey, item.Filename, kind, describeBackup(item))
+	}
+
+	signed, err := p.client.BatchDownloadURL(ctx, keys, albumID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "  minted on    %s\n", hostOf(signed))
+
+	body, err := p.fetchAndInspect(ctx, signed)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "  served       %s\n", body.served)
+	fmt.Fprintf(stdout, "  headers      Content-Length: %s, Accept-Ranges: %s\n",
+		describeContentLength(body.contentLength), orNone(body.acceptRanges))
+	fmt.Fprintf(stdout, "  body         %s (%d bytes)\n", describeBody(body.Body), body.Size)
+
+	if body.Kind == "ZIP" {
+		summary := matchBatchEntries(items, body.ZipEntries)
+		for i, entry := range body.ZipEntries {
+			meta := fmt.Sprintf("%s, %s", zipMethodName(entry.Method), entry.Kind)
+			if entry.Kind == "JPEG" {
+				if entry.HasExif {
+					meta += ", EXIF"
+				} else {
+					meta += ", no EXIF"
+				}
+			}
+			if !entry.Modified.IsZero() {
+				meta += ", mod " + entry.Modified.UTC().Format(time.RFC3339)
+			}
+			if entry.ExtraLen > 0 {
+				meta += fmt.Sprintf(", extra %dB", entry.ExtraLen)
+			}
+			if entry.Comment != "" {
+				meta += fmt.Sprintf(", comment %q", entry.Comment)
+			}
+			fmt.Fprintf(stdout, "  zip #%d       %s (%d bytes; %s)\n", i+1, entry.Name, entry.Size, meta)
+			fmt.Fprintf(stdout, "               %s\n", summary.entryNotes[i])
+		}
+		fmt.Fprintf(stdout, "  summary      %d entries for %d requested; %d/%d backed-up items matched byte-for-byte; order matches request: %s\n",
+			len(body.ZipEntries), len(items), summary.matched, summary.comparable, summary.orderVerdict)
+	} else if len(items) == 1 {
+		fmt.Fprintf(stdout, "  compared     %s\n", compareWithBackup(items[0], body.Body))
+	}
+
+	if p.againAfter > 0 {
+		fmt.Fprintf(stdout, "  waiting %s to fetch the same URL again\n", p.againAfter)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(p.againAfter):
+		}
+		_, err := p.fetchAndInspect(ctx, signed)
+		fmt.Fprintf(stdout, "  again after %s: %s\n", p.againAfter, verdictOf(err))
+	}
+	return nil
+}
+
+type batchSummary struct {
+	entryNotes   []string
+	matched      int
+	comparable   int
+	orderVerdict string
+}
+
+func matchBatchEntries(items []store.MediaItem, entries []ZipEntry) batchSummary {
+	summary := batchSummary{
+		entryNotes: make([]string, len(entries)),
+	}
+	for _, item := range items {
+		if item.SHA256 != "" {
+			summary.comparable++
+		}
+	}
+
+	used := make([]bool, len(items))
+	matchedReqIdx := make([]int, len(entries))
+	for i := range matchedReqIdx {
+		matchedReqIdx[i] = -1
+	}
+
+	// Pass 1: prefer exact positional match so duplicate SHA-256 items are attributed to their
+	// own requested slot before falling back to an out-of-order match.
+	for i, entry := range entries {
+		if i < len(items) && items[i].SHA256 != "" && strings.EqualFold(items[i].SHA256, entry.SHA256) {
+			used[i] = true
+			matchedReqIdx[i] = i
+			summary.matched++
+			summary.entryNotes[i] = fmt.Sprintf("matches req #%d (%s) byte-for-byte", i+1, items[i].MediaKey)
+		}
+	}
+
+	// Pass 2: match any remaining entries against remaining requested items.
+	for i, entry := range entries {
+		if matchedReqIdx[i] >= 0 {
+			continue
+		}
+		for j, item := range items {
+			if used[j] || item.SHA256 == "" {
+				continue
+			}
+			if strings.EqualFold(item.SHA256, entry.SHA256) {
+				used[j] = true
+				matchedReqIdx[i] = j
+				summary.matched++
+				summary.entryNotes[i] = fmt.Sprintf("matches req #%d (%s) byte-for-byte", j+1, item.MediaKey)
+				break
+			}
+		}
+		if matchedReqIdx[i] < 0 {
+			shortHash := entry.SHA256
+			if len(shortHash) > 12 {
+				shortHash = shortHash[:12] + "…"
+			}
+			if summary.comparable == 0 {
+				summary.entryNotes[i] = fmt.Sprintf("no backed-up SHA-256 to compare (sha256 %s)", shortHash)
+			} else {
+				summary.entryNotes[i] = fmt.Sprintf("NO byte-for-byte match among requested backups (sha256 %s)", shortHash)
+			}
+		}
+	}
+
+	switch {
+	case summary.comparable < len(items):
+		summary.orderVerdict = "unknown (not all requested items are backed up)"
+	case len(entries) != len(items) || summary.matched != len(items):
+		summary.orderVerdict = "no"
+	default:
+		inOrder := true
+		for i, reqIdx := range matchedReqIdx {
+			if reqIdx != i {
+				inOrder = false
+				break
+			}
+		}
+		if inOrder {
+			summary.orderVerdict = "yes"
+		} else {
+			summary.orderVerdict = "no (reordered)"
+		}
+	}
+	return summary
+}
+
 // permissionAlbum names an album the item is followed through, because Google checks the item
 // against it; an item reached only through the library timeline has none, and a null album is
 // what mints for those.
@@ -132,7 +297,9 @@ func (p prober) permissionAlbum(item store.MediaItem) string {
 
 type inspected struct {
 	Body
-	served string
+	served        string
+	contentLength int64
+	acceptRanges  string
 }
 
 func (p prober) fetchAndInspect(ctx context.Context, signed string) (inspected, error) {
@@ -149,12 +316,34 @@ func (p prober) fetchAndInspect(ctx context.Context, signed string) (inspected, 
 	if err != nil {
 		return inspected{}, err
 	}
+	if err := scratch.Close(); err != nil {
+		return inspected{}, err
+	}
 	body, err := inspectFile(scratch.Name())
 	if err != nil {
 		return inspected{}, err
 	}
 	served := fmt.Sprintf("%s, %d bytes, named %q", orUnknown(download.ContentType), download.Size, download.Filename)
-	return inspected{Body: body, served: served}, nil
+	return inspected{
+		Body:          body,
+		served:        served,
+		contentLength: download.ContentLength,
+		acceptRanges:  download.AcceptRanges,
+	}, nil
+}
+
+func describeContentLength(n int64) string {
+	if n < 0 {
+		return "chunked/unknown (-1)"
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func orNone(text string) string {
+	if text == "" {
+		return "none"
+	}
+	return text
 }
 
 func describeBackup(item store.MediaItem) string {

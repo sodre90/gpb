@@ -436,6 +436,13 @@ func TestDownloadURLAsksPLFTfdWhenVrseUbDeclines(t *testing.T) {
 				if !errors.Is(err, ErrSessionRejected) {
 					t.Fatalf("got %v, want the session rejected", err)
 				}
+				if !errors.Is(err, ErrDownloadRestricted) {
+					t.Fatalf("got %v, want download restricted", err)
+				}
+				var httpErr *HTTPError
+				if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden {
+					t.Fatalf("got %v, want HTTP 403 preserved", err)
+				}
 			}},
 	}
 
@@ -480,7 +487,7 @@ func TestOnlyKnownContentHostsAreFetched(t *testing.T) {
 	}
 
 	for candidate, want := range cases {
-		transport, err := client.transportFor(candidate)
+		transport, usesSession, err := client.transportFor(candidate)
 		if !want.wantKnown {
 			if !errors.Is(err, ErrUnknownContentHost) {
 				t.Errorf("%q was accepted, want a refusal", candidate)
@@ -491,8 +498,8 @@ func TestOnlyKnownContentHostsAreFetched(t *testing.T) {
 			t.Errorf("%q was refused: %v", candidate, err)
 			continue
 		}
-		if carriedSession := transport != anonymousTransport; carriedSession != want.wantSession {
-			t.Errorf("%q carried the session = %v, want %v", candidate, carriedSession, want.wantSession)
+		if carriedSession := transport != anonymousTransport; carriedSession != want.wantSession || usesSession != want.wantSession {
+			t.Errorf("%q carried the session = %v (usesSession=%v), want %v", candidate, carriedSession, usesSession, want.wantSession)
 		}
 	}
 }
@@ -871,5 +878,363 @@ func TestAFailedDownloadDoesNotRepeatItsSignedURL(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("the cause is no longer matchable: %v", err)
+	}
+}
+
+func TestStatusErrorsPreserveHTTPErrorAndRetryAfter(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusGone} {
+		resp := &http.Response{
+			StatusCode: code,
+			Header:     http.Header{"Retry-After": []string{"3600"}},
+		}
+		err := contentStatusError(resp)
+		if !errors.Is(err, ErrSignedURLRejected) {
+			t.Errorf("contentStatusError(%d) = %v, want ErrSignedURLRejected", code, err)
+		}
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) || httpErr.StatusCode != code || httpErr.RetryAfter != time.Hour {
+			t.Errorf("contentStatusError(%d) = %v, want HTTPError{StatusCode:%d, RetryAfter:1h}", code, err, code)
+		}
+	}
+
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		resp := &http.Response{
+			StatusCode: code,
+			Header:     http.Header{"Retry-After": []string{"120"}},
+		}
+		err := statusError(resp)
+		if !errors.Is(err, ErrSessionRejected) {
+			t.Errorf("statusError(%d) = %v, want ErrSessionRejected", code, err)
+		}
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) || httpErr.StatusCode != code || httpErr.RetryAfter != 2*time.Minute {
+			t.Errorf("statusError(%d) = %v, want HTTPError{StatusCode:%d, RetryAfter:2m}", code, err, code)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type recordingWriter struct {
+	announced bool
+	buf       strings.Builder
+}
+
+func (w *recordingWriter) Announce(string, int64) { w.announced = true }
+
+func (w *recordingWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
+
+func TestFetchRejectsSignInRedirectAndHTMLWithoutWritingOrAnnouncing(t *testing.T) {
+	prev := anonymousTransport
+	t.Cleanup(func() { anonymousTransport = prev })
+
+	const anonymousURL = "https://video-downloads.googleusercontent.com/video-key?sig=SUPERSECRET"
+	const sessionURL = "https://photos.fife.usercontent.google.com/photo-key?sig=SUPERSECRET"
+
+	cases := map[string]struct {
+		target  string
+		offset  int64
+		resp    func(*http.Request) *http.Response
+		wantErr error
+	}{
+		"anonymous host redirect to sign in": {
+			target: anonymousURL,
+			resp: func(r *http.Request) *http.Response {
+				finalReq := r.Clone(r.Context())
+				finalReq.URL, _ = url.Parse("https://accounts.google.com/ServiceLogin")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"video/mp4"}},
+					Body:       io.NopCloser(strings.NewReader("not a video")),
+					Request:    finalReq,
+				}
+			},
+			wantErr: ErrUnexpectedHTML,
+		},
+		"session host redirect to sign in": {
+			target: sessionURL,
+			resp: func(r *http.Request) *http.Response {
+				finalReq := r.Clone(r.Context())
+				finalReq.URL, _ = url.Parse("https://accounts.google.com/ServiceLogin")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+					Body:       io.NopCloser(strings.NewReader("not a photo")),
+					Request:    finalReq,
+				}
+			},
+			wantErr: ErrSessionRejected,
+		},
+		"text/html header": {
+			target: anonymousURL,
+			resp: func(r *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
+					Body:       io.NopCloser(strings.NewReader("<html>quota exceeded</html>")),
+					Request:    r,
+				}
+			},
+			wantErr: ErrUnexpectedHTML,
+		},
+		"application/xhtml+xml header": {
+			target: anonymousURL,
+			resp: func(r *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/xhtml+xml"}},
+					Body:       io.NopCloser(strings.NewReader("<html>blocked</html>")),
+					Request:    r,
+				}
+			},
+			wantErr: ErrUnexpectedHTML,
+		},
+		"sniffed HTML body with octet-stream header": {
+			target: anonymousURL,
+			resp: func(r *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/octet-stream"}},
+					Body:       io.NopCloser(strings.NewReader("\n  <!DOCTYPE html><html><body>Too many downloads</body></html>")),
+					Request:    r,
+				}
+			},
+			wantErr: ErrUnexpectedHTML,
+		},
+		"resumed request answered with 200 text/html does not become ErrRangeIgnored": {
+			target: anonymousURL,
+			offset: 1024,
+			resp: func(r *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
+					Body:       io.NopCloser(strings.NewReader("<html>restricted</html>")),
+					Request:    r,
+				}
+			},
+			wantErr: ErrUnexpectedHTML,
+		},
+		"resumed request answered with 200 sniffed HTML does not become ErrRangeIgnored": {
+			target: anonymousURL,
+			offset: 1024,
+			resp: func(r *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/octet-stream"}},
+					Body:       io.NopCloser(strings.NewReader("<!doctype html><html>restricted</html>")),
+					Request:    r,
+				}
+			},
+			wantErr: ErrUnexpectedHTML,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			transport := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return tc.resp(r), nil
+			})}
+			anonymousTransport = transport
+			client := &Client{downloads: transport}
+
+			var writer recordingWriter
+			_, err := client.Fetch(context.Background(), tc.target, tc.offset, &writer)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Fetch returned %v, want %v", err, tc.wantErr)
+			}
+			if strings.Contains(err.Error(), "SUPERSECRET") || strings.Contains(err.Error(), "video-key") || strings.Contains(err.Error(), "photo-key") {
+				t.Errorf("Fetch error leaked signed URL: %v", err)
+			}
+			if writer.announced {
+				t.Error("Fetch called Announce before rejecting the response")
+			}
+			if writer.buf.Len() != 0 {
+				t.Errorf("Fetch wrote %d bytes before rejecting the response", writer.buf.Len())
+			}
+		})
+	}
+}
+
+func TestFetchPreservesPeekedBytesForValidMedia(t *testing.T) {
+	prev := anonymousTransport
+	t.Cleanup(func() { anonymousTransport = prev })
+
+	payload := strings.Repeat("0123456789abcdef", 64)
+	anonymousTransport = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(payload)),
+			Header:        http.Header{"Content-Type": []string{"video/mp4"}},
+			Body:          io.NopCloser(strings.NewReader(payload)),
+			Request:       r,
+		}, nil
+	})}
+
+	var writer recordingWriter
+	dl, err := (&Client{}).Fetch(context.Background(), "https://video-downloads.googleusercontent.com/ok", 0, &writer)
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if !writer.announced {
+		t.Error("Fetch did not call Announce for a valid video")
+	}
+	if dl.Size != int64(len(payload)) || writer.buf.String() != payload {
+		t.Errorf("got size %d (len %d), want %d exact bytes", dl.Size, writer.buf.Len(), len(payload))
+	}
+}
+
+func TestBatchDownloadURLCallsPLFTfdWithAllKeys(t *testing.T) {
+	signedURL := "https://video-downloads.googleusercontent.com/BATCH_ZIP"
+	var asked []string
+	var sourcePaths []string
+
+	client := &Client{token: "token", http: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		form, err := url.ParseQuery(string(body))
+		if err != nil {
+			return nil, err
+		}
+		asked = append(asked, r.URL.Query().Get("rpcids")+" "+form.Get("f.req"))
+		sourcePaths = append(sourcePaths, r.URL.Query().Get("source-path"))
+		resp := batchexecuteAnswer(fallbackDownloadURLRPC, `["`+signedURL+`"]`)()
+		resp.Request = r
+		return resp, nil
+	})}}
+
+	got, err := client.BatchDownloadURL(context.Background(), []string{"K1", "K2", "K3"}, "")
+	if err != nil || got != signedURL {
+		t.Fatalf("BatchDownloadURL = %q, %v; want %q", got, err, signedURL)
+	}
+	wantReq := `pLFTfd [[["pLFTfd","[[\"K1\",\"K2\",\"K3\"]]",null,"generic"]]]`
+	if len(asked) != 1 || asked[0] != wantReq {
+		t.Errorf("asked %v, want [%s]", asked, wantReq)
+	}
+	if len(sourcePaths) != 1 || sourcePaths[0] != "/" {
+		t.Errorf("source-path = %v, want [/]", sourcePaths)
+	}
+
+	if _, err := client.BatchDownloadURL(context.Background(), []string{"K1", "K2"}, "ALB1"); err != nil {
+		t.Fatalf("BatchDownloadURL with album failed: %v", err)
+	}
+	if sourcePaths[1] != "/album/ALB1" {
+		t.Errorf("source-path with album = %q, want /album/ALB1", sourcePaths[1])
+	}
+
+	if _, err := client.BatchDownloadURL(context.Background(), nil, ""); err == nil {
+		t.Error("BatchDownloadURL accepted an empty key slice")
+	}
+}
+
+func TestFetchReportsContentLengthAndAcceptRanges(t *testing.T) {
+	prev := anonymousTransport
+	t.Cleanup(func() { anonymousTransport = prev })
+
+	payload := "zip-bytes"
+	anonymousTransport = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: -1,
+			Header: http.Header{
+				"Content-Type":        []string{"application/zip"},
+				"Accept-Ranges":       []string{"none"},
+				"Content-Disposition": []string{`attachment; filename="Photos.zip"`},
+			},
+			Body:    io.NopCloser(strings.NewReader(payload)),
+			Request: r,
+		}, nil
+	})}
+
+	var writer recordingWriter
+	dl, err := (&Client{}).Fetch(context.Background(), "https://video-downloads.googleusercontent.com/zip", 0, &writer)
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if dl.ContentLength != -1 {
+		t.Errorf("ContentLength = %d, want -1 for chunked response", dl.ContentLength)
+	}
+	if dl.AcceptRanges != "none" {
+		t.Errorf("AcceptRanges = %q, want none", dl.AcceptRanges)
+	}
+	if dl.Filename != "Photos.zip" || dl.Size != int64(len(payload)) {
+		t.Errorf("unexpected download metadata: %+v", dl)
+	}
+}
+
+func TestDownloadBatchStreamsZipAndRedactsSignedURLOnError(t *testing.T) {
+	prev := anonymousTransport
+	t.Cleanup(func() { anonymousTransport = prev })
+
+	const signedURL = "https://video-downloads.googleusercontent.com/BATCH_TOKEN?sig=TOPSECRET"
+	zipPayload := "PK\x03\x04batch-zip-bytes"
+
+	var asked string
+	var sourcePath string
+	var gotHost string
+	client := &Client{token: "token", http: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		form, err := url.ParseQuery(string(body))
+		if err != nil {
+			return nil, err
+		}
+		asked = r.URL.Query().Get("rpcids") + " " + form.Get("f.req")
+		sourcePath = r.URL.Query().Get("source-path")
+		resp := batchexecuteAnswer(fallbackDownloadURLRPC, `["`+signedURL+`"]`)()
+		resp.Request = r
+		return resp, nil
+	})}}
+
+	anonymousTransport = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotHost = r.URL.Host
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: -1,
+			Header: http.Header{
+				"Content-Type":        []string{"application/zip"},
+				"Accept-Ranges":       []string{"none"},
+				"Content-Disposition": []string{`attachment; filename="Photos.zip"`},
+			},
+			Body:    io.NopCloser(strings.NewReader(zipPayload)),
+			Request: r,
+		}, nil
+	})}
+
+	var writer recordingWriter
+	dl, err := client.DownloadBatch(context.Background(), []string{"K1", "K2"}, &writer)
+	if err != nil {
+		t.Fatalf("DownloadBatch failed: %v", err)
+	}
+	wantReq := `pLFTfd [[["pLFTfd","[[\"K1\",\"K2\"]]",null,"generic"]]]`
+	if asked != wantReq || sourcePath != "/" {
+		t.Errorf("got RPC %q source-path %q, want %q and /", asked, sourcePath, wantReq)
+	}
+	if gotHost != "video-downloads.googleusercontent.com" {
+		t.Errorf("fetched from host %q, want video-downloads.googleusercontent.com", gotHost)
+	}
+	if dl.Filename != "Photos.zip" || dl.ContentLength != -1 || dl.AcceptRanges != "none" || writer.buf.String() != zipPayload {
+		t.Errorf("unexpected download result %+v body=%q", dl, writer.buf.String())
+	}
+
+	// Transport failure during Fetch must redact the signed URL while preserving the host.
+	// net/http.Client.Do wraps the RoundTrip error in *url.Error carrying the full signed URL.
+	anonymousTransport = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, errors.New("connection reset")
+	})}
+	_, err = client.DownloadBatch(context.Background(), []string{"K1", "K2"}, io.Discard)
+	if err == nil {
+		t.Fatal("expected DownloadBatch to fail on transport error")
+	}
+	if strings.Contains(err.Error(), "BATCH_TOKEN") || strings.Contains(err.Error(), "TOPSECRET") {
+		t.Errorf("DownloadBatch error leaked signed URL: %v", err)
+	}
+	if !strings.Contains(err.Error(), "video-downloads.googleusercontent.com") {
+		t.Errorf("DownloadBatch error omitted host: %v", err)
 	}
 }

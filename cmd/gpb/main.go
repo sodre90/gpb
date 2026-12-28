@@ -32,7 +32,7 @@ usage:
   gpb duplicates [--delete] [--link]
                              list photos kept as more than one file; --delete removes written-off
                              copies, --link makes the rest one hardlinked file each
-  gpb probe [--again-after D] <key|file>...
+  gpb probe [--batch] [--album ID] [--again-after D] <key|file>...
                              ask Google for items as a run would and say what came back; changes nothing
   gpb vault <subcommand>     manage the encrypted vault (init, status, add, move, list,
                              export, verify, passwd, recover, rotate-recovery, rm)

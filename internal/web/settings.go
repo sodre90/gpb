@@ -20,12 +20,19 @@ import (
 // and turning it into a number of minutes for the sake of an <input type="number"> would make
 // the page and the file disagree about the same setting.
 type settingsView struct {
-	SyncAt            string
-	KeepaliveInterval string
-	DownloadWorkers   int
-	RequestsPerSecond string
-	MinFree           string
-	ThumbCacheMax     string
+	SyncAt              string
+	KeepaliveInterval   string
+	DownloadWorkers     int
+	RequestsPerSecond   string
+	MinFree             string
+	PhotoBatchSize      int
+	VideoBatchSize      int
+	VideoWorkers        int
+	VideoPause          string
+	MaxVideosPerRun     int
+	MaxVideoBytesPerRun string
+	VideoCooldown       string
+	ThumbCacheMax       string
 	NotifyCommand     string
 	MQTTBroker        string
 	MQTTUsername      string
@@ -120,10 +127,17 @@ func settingsViewOf(cfg config.Config) settingsView {
 	view := settingsView{
 		SyncAt:            cfg.Schedule.SyncAt,
 		KeepaliveInterval: humanDuration(cfg.Schedule.KeepaliveInterval.Duration),
-		DownloadWorkers:   cfg.Limits.DownloadWorkers,
-		RequestsPerSecond: strconv.FormatFloat(cfg.Limits.RequestsPerSecond, 'f', -1, 64),
-		MinFree:           humanBytes(cfg.Limits.MinFreeBytes),
-		ThumbCacheMax:     humanBytes(cfg.Thumbs.CacheMaxBytes),
+		DownloadWorkers:     cfg.Limits.DownloadWorkers,
+		RequestsPerSecond:   strconv.FormatFloat(cfg.Limits.RequestsPerSecond, 'f', -1, 64),
+		MinFree:             humanBytes(cfg.Limits.MinFreeBytes),
+		PhotoBatchSize:      cfg.Limits.PhotoBatchSize,
+		VideoBatchSize:      cfg.Limits.VideoBatchSize,
+		VideoWorkers:        cfg.Limits.VideoWorkers,
+		VideoPause:          humanDuration(cfg.Limits.VideoPause.Duration),
+		MaxVideosPerRun:     cfg.Limits.MaxVideosPerRun,
+		MaxVideoBytesPerRun: humanBytes(cfg.Limits.MaxVideoBytesPerRun),
+		VideoCooldown:       humanDuration(cfg.Limits.VideoCooldown.Duration),
+		ThumbCacheMax:       humanBytes(cfg.Thumbs.CacheMaxBytes),
 		NotifyCommand:     cfg.Notify.Command,
 		MQTTBroker:        cfg.MQTT.Broker,
 		MQTTUsername:      cfg.MQTT.Username,
@@ -268,11 +282,10 @@ const (
 	brokerAnswerPoll     = 50 * time.Millisecond
 )
 
-// savedNotice is honest about the limit of this page: the daemon reads its schedule and limits
-// once, at startup. Saying "saved" alone would leave someone waiting for a 02:00 backup that is
-// still set to run at 03:30 until the container is restarted. The broker is the exception — it
-// is dialled again on the spot, which is why the connection line below can be believed.
-const savedNotice = "The broker is dialled again at once; everything else applies when the daemon next starts."
+// savedNotice is honest about what takes effect immediately versus after a restart: the broker
+// redials at once, the backup time is checked fresh on every tick, and limits are re-read before
+// every backup run; everything else is read at startup.
+const savedNotice = "The broker is dialled again at once, and the backup time and limits apply on the next run; everything else applies when the daemon next starts."
 
 func applySettings(cfg config.Config, r *http.Request) (config.Config, error) {
 	keepalive, err := time.ParseDuration(r.FormValue("keepalive_interval"))
@@ -291,6 +304,34 @@ func applySettings(cfg config.Config, r *http.Request) (config.Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	photoBatchSize, err := strconv.Atoi(r.FormValue("photo_batch_size"))
+	if err != nil {
+		return cfg, fmt.Errorf("the photo batch size must be a whole number")
+	}
+	videoBatchSize, err := strconv.Atoi(r.FormValue("video_batch_size"))
+	if err != nil {
+		return cfg, fmt.Errorf("the video batch size must be a whole number")
+	}
+	videoWorkers, err := strconv.Atoi(r.FormValue("video_workers"))
+	if err != nil {
+		return cfg, fmt.Errorf("the number of video workers must be a whole number")
+	}
+	videoPause, err := time.ParseDuration(r.FormValue("video_pause"))
+	if err != nil {
+		return cfg, fmt.Errorf("the pause between videos must be a duration such as 10s")
+	}
+	maxVideosPerRun, err := strconv.Atoi(r.FormValue("max_videos_per_run"))
+	if err != nil {
+		return cfg, fmt.Errorf("the max videos per run must be a whole number")
+	}
+	maxVideoBytesPerRun, err := editedBytes(r.FormValue("max_video_bytes_per_run"), cfg.Limits.MaxVideoBytesPerRun, "the video bytes per run limit", oneGigabyte)
+	if err != nil {
+		return cfg, err
+	}
+	videoCooldown, err := time.ParseDuration(r.FormValue("video_cooldown"))
+	if err != nil {
+		return cfg, fmt.Errorf("the video cooldown must be a duration such as 24h")
+	}
 	cacheMax, err := editedBytes(r.FormValue("thumb_cache_max"), cfg.Thumbs.CacheMaxBytes, "the thumbnail cache cap", oneByte)
 	if err != nil {
 		return cfg, err
@@ -301,6 +342,13 @@ func applySettings(cfg config.Config, r *http.Request) (config.Config, error) {
 	cfg.Limits.DownloadWorkers = workers
 	cfg.Limits.RequestsPerSecond = requests
 	cfg.Limits.MinFreeBytes = minFree
+	cfg.Limits.PhotoBatchSize = photoBatchSize
+	cfg.Limits.VideoBatchSize = videoBatchSize
+	cfg.Limits.VideoWorkers = videoWorkers
+	cfg.Limits.VideoPause = config.Duration{Duration: videoPause}
+	cfg.Limits.MaxVideosPerRun = maxVideosPerRun
+	cfg.Limits.MaxVideoBytesPerRun = maxVideoBytesPerRun
+	cfg.Limits.VideoCooldown = config.Duration{Duration: videoCooldown}
 	cfg.Thumbs.CacheMaxBytes = cacheMax
 	cfg.Notify.Command = r.FormValue("notify_command")
 	cfg.Web.ExternalURL = strings.TrimSpace(r.FormValue("external_url"))

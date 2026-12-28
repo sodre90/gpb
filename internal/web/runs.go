@@ -17,9 +17,15 @@ import (
 const historyDepth = 50
 
 type runsView struct {
-	Now     *nowCard
-	History []historyRow
-	Running bool
+	Now           *nowCard
+	VideoCooldown *cooldownBanner
+	History       []historyRow
+	Running       bool
+}
+
+type cooldownBanner struct {
+	Until  string
+	Reason string
 }
 
 // nowCard is the run in flight. Its counts come from the runner's in-memory tally rather than
@@ -216,6 +222,15 @@ func filePercent(written, total int64) int {
 	return int(min(written*100/total, 100))
 }
 
+func (s *Server) handleResumeVideos(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.ClearVideoCooldown(); err != nil {
+		log.Printf("web: clearing the video cooldown: %v", err)
+		s.renderRuns(w, r, http.StatusInternalServerError, "The video cooldown could not be cleared.")
+		return
+	}
+	http.Redirect(w, r, "/runs?notice=Video+downloads+resumed.+The+next+run+will+try+pending+videos+again.", http.StatusSeeOther)
+}
+
 func (s *Server) runsView() (runsView, error) {
 	runs, err := s.store.RecentRuns(historyDepth)
 	if err != nil {
@@ -224,6 +239,14 @@ func (s *Server) runsView() (runsView, error) {
 
 	view := runsView{Now: s.nowCard()}
 	view.Running = view.Now != nil
+	if cooldown, err := s.store.VideoCooldown(); err != nil {
+		log.Printf("web: reading the video cooldown: %v", err)
+	} else if cooldown.Active(time.Now()) {
+		view.VideoCooldown = &cooldownBanner{
+			Until:  humanTime(cooldown.Until),
+			Reason: cooldown.Reason,
+		}
+	}
 	liveRunID := s.runs.Progress().RunID
 	for _, run := range runs {
 		view.History = append(view.History, historyRowFor(run, liveRunID))

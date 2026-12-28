@@ -60,7 +60,7 @@
 
 {{block "sessionbanner" .}}
 <div id="live-session" data-live="run session" data-live-src="/live/banner">
-  {{with .Session}}<p class="banner {{.Level}} banner-session" role="alert">{{.Message}} <a href="/reauth">{{.Action}}</a></p>{{end}}
+  {{with .Session}}<p class="banner {{.Level}} banner-session" role="alert">{{.Message}} <a href="{{if .Href}}{{.Href}}{{else}}/reauth{{end}}">{{.Action}}</a></p>{{end}}
 </div>
 {{end}}
 {{end}}

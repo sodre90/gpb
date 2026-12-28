@@ -6,8 +6,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"gpb/internal/config"
+	"gpb/internal/engine"
 	"gpb/internal/syncer"
 )
 
@@ -72,6 +74,27 @@ func TestAFullDiskIsPushedToTheUserAndOtherFailuresAreNot(t *testing.T) {
 	}
 }
 
+func TestVideoRestrictionNotifiesOnceWhenTripped(t *testing.T) {
+	runner := NewRunner(config.Defaults(), nil, nil)
+
+	var events []string
+	runner.notify = func(event, message string) { events = append(events, event+": "+message) }
+
+	until := time.Now().Add(24 * time.Hour)
+	runner.reportIfVideosRestricted(syncer.Report{VideoCooldownUntil: until, VideoCooldownTripped: false})
+	if len(events) != 0 {
+		t.Fatalf("an already-active cooldown notified %v", events)
+	}
+
+	runner.reportIfVideosRestricted(syncer.Report{VideoCooldownUntil: until, VideoCooldownTripped: true})
+	if len(events) != 1 || !strings.HasPrefix(events[0], "video_restricted: ") {
+		t.Fatalf("a tripped cooldown notified %v, want one video_restricted event", events)
+	}
+	if !strings.Contains(events[0], until.Local().Format("2006-01-02 15:04")) {
+		t.Errorf("notification does not include resume time: %q", events[0])
+	}
+}
+
 // Stop cancels the run's context rather than only marking the slot free, so shutdown does
 // not close the store out from under a pass still writing to it.
 func TestStopCancelsTheRunInFlight(t *testing.T) {
@@ -120,5 +143,55 @@ func TestLinkingMakesRepeatedCopiesOneFileAndCountsThemAgain(t *testing.T) {
 	}
 	if activity := daemon.runner.Activity(); activity != "" {
 		t.Errorf("the runner still reports %q after the pass", activity)
+	}
+}
+
+func TestRunnerReloadsLimitsFromConfigWithoutRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg, err := config.Load(dataDir)
+	if err != nil {
+		t.Fatalf("loading initial config: %v", err)
+	}
+	customPhotos := t.TempDir()
+	cfg.PhotosDir = customPhotos
+	runner := NewRunner(cfg, nil, nil)
+
+	edited, err := config.Load(dataDir)
+	if err != nil {
+		t.Fatalf("reloading config to edit: %v", err)
+	}
+	edited.Limits.DownloadWorkers = 2
+	edited.Limits.RequestsPerSecond = 1.5
+	edited.Limits.PhotoBatchSize = 15
+	edited.Limits.VideoBatchSize = 3
+	edited.Limits.VideoWorkers = 1
+	edited.Limits.VideoPause = config.Duration{Duration: 20 * time.Second}
+	edited.Limits.MaxVideosPerRun = 12
+	edited.Limits.MaxVideoBytesPerRun = 2 << 30
+	edited.Limits.VideoCooldown = config.Duration{Duration: 12 * time.Hour}
+	if err := edited.Save(); err != nil {
+		t.Fatalf("saving edited config: %v", err)
+	}
+
+	got := runner.currentConfig()
+	if got.PhotosDir != customPhotos {
+		t.Errorf("PhotosDir changed to %q, want %q", got.PhotosDir, customPhotos)
+	}
+	opts := engine.Options(got)
+	if opts.Workers != 2 || opts.RequestsPerSecond != 1.5 ||
+		opts.PhotoBatchSize != 15 || opts.VideoBatchSize != 3 ||
+		opts.VideoWorkers != 1 || opts.VideoPause != 20*time.Second ||
+		opts.MaxVideosPerRun != 12 || opts.MaxVideoBytesPerRun != 2<<30 ||
+		opts.VideoCooldown != 12*time.Hour {
+		t.Errorf("engine.Options did not pick up edited limits: %+v", opts)
+	}
+
+	// An unreadable config.toml falls back to the startup limits instead of crashing.
+	if err := os.WriteFile(config.Path(dataDir), []byte("not valid toml = ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fallback := runner.currentConfig()
+	if fallback.Limits != cfg.Limits {
+		t.Errorf("fallback limits = %+v, want startup limits %+v", fallback.Limits, cfg.Limits)
 	}
 }

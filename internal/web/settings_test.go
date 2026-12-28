@@ -16,13 +16,20 @@ import (
 
 func validSettingsForm() url.Values {
 	return url.Values{
-		"sync_at":             {"04:15"},
-		"keepalive_interval":  {"6h"},
-		"download_workers":    {"5"},
-		"requests_per_second": {"3.5"},
-		"min_free":            {"20.0 GB"},
-		"thumb_cache_max":     {"1.0 GB"},
-		"notify_command":      {""},
+		"sync_at":                 {"04:15"},
+		"keepalive_interval":      {"6h"},
+		"download_workers":        {"5"},
+		"requests_per_second":     {"3.5"},
+		"min_free":                {"20.0 GB"},
+		"photo_batch_size":        {"25"},
+		"video_batch_size":        {"5"},
+		"video_workers":           {"1"},
+		"video_pause":             {"10s"},
+		"max_videos_per_run":      {"50"},
+		"max_video_bytes_per_run": {"5.0 GB"},
+		"video_cooldown":          {"24h"},
+		"thumb_cache_max":         {"1.0 GB"},
+		"notify_command":          {""},
 	}
 }
 
@@ -107,6 +114,12 @@ func TestAValidPostWritesTheSettingsToConfigToml(t *testing.T) {
 	}
 	if reloaded.Limits.RequestsPerSecond != 3.5 {
 		t.Errorf("requests_per_second is %v, want 3.5", reloaded.Limits.RequestsPerSecond)
+	}
+	if reloaded.Limits.PhotoBatchSize != 25 || reloaded.Limits.VideoBatchSize != 5 ||
+		reloaded.Limits.VideoWorkers != 1 || reloaded.Limits.VideoPause.Duration != 10*time.Second ||
+		reloaded.Limits.MaxVideosPerRun != 50 || reloaded.Limits.MaxVideoBytesPerRun != 5*oneGigabyte ||
+		reloaded.Limits.VideoCooldown.Duration != 24*time.Hour {
+		t.Errorf("unexpected video/batch limits after save: %+v", reloaded.Limits)
 	}
 	if reloaded.Notify.Command != "/usr/local/bin/notify" {
 		t.Errorf("notify_command is %q, want /usr/local/bin/notify", reloaded.Notify.Command)
@@ -879,5 +892,70 @@ func TestAnAddressWithNoSchemeIsLeftAsItIs(t *testing.T) {
 	}
 	if got := addressServedOver("http://192.168.1.10:8090", "https"); got != "https://192.168.1.10:8090" {
 		t.Errorf("addressServedOver on an http address = %q, want it on https", got)
+	}
+}
+
+func TestVideoLimitSettingsZeroOffSwitchesValidationAndRoundTrip(t *testing.T) {
+	server, _ := testServer(t)
+	handler := server.Handler()
+	cookie := login(t, handler)
+
+	// Default 5 GiB (5<<30) renders as "5.4 GB"; submitting that unchanged value alongside an
+	// unrelated edit must keep the exact stored byte count instead of rewriting it to 5.4e9.
+	before, err := config.Load(server.cfg.DataDir())
+	if err != nil {
+		t.Fatalf("reading initial config: %v", err)
+	}
+	roundTrip := validSettingsForm()
+	roundTrip.Set("max_video_bytes_per_run", humanBytes(before.Limits.MaxVideoBytesPerRun))
+	roundTrip.Set("notify_command", "/bin/true")
+	if recorder := postForm(handler, "/settings", roundTrip, cookie); recorder.Code != http.StatusSeeOther {
+		t.Fatalf("round-trip save returned %d, want 303", recorder.Code)
+	}
+	afterRoundTrip, err := config.Load(server.cfg.DataDir())
+	if err != nil {
+		t.Fatalf("reloading config: %v", err)
+	}
+	if afterRoundTrip.Limits.MaxVideoBytesPerRun != before.Limits.MaxVideoBytesPerRun {
+		t.Errorf("max_video_bytes_per_run drifted to %d, want %d",
+			afterRoundTrip.Limits.MaxVideoBytesPerRun, before.Limits.MaxVideoBytesPerRun)
+	}
+
+	// Zero values disable batching, pause, caps, and cooldown cleanly.
+	off := validSettingsForm()
+	off.Set("photo_batch_size", "0")
+	off.Set("video_batch_size", "0")
+	off.Set("video_pause", "0s")
+	off.Set("max_videos_per_run", "0")
+	off.Set("max_video_bytes_per_run", "0")
+	off.Set("video_cooldown", "0s")
+	if recorder := postForm(handler, "/settings", off, cookie); recorder.Code != http.StatusSeeOther {
+		t.Fatalf("saving zero video limits returned %d, want 303", recorder.Code)
+	}
+	reloaded, err := config.Load(server.cfg.DataDir())
+	if err != nil {
+		t.Fatalf("reloading zero config: %v", err)
+	}
+	if reloaded.Limits.PhotoBatchSize != 0 || reloaded.Limits.VideoBatchSize != 0 ||
+		reloaded.Limits.VideoPause.Duration != 0 || reloaded.Limits.MaxVideosPerRun != 0 ||
+		reloaded.Limits.MaxVideoBytesPerRun != 0 || reloaded.Limits.VideoCooldown.Duration != 0 {
+		t.Errorf("zero off-switches were not preserved: %+v", reloaded.Limits)
+	}
+
+	// Invalid video and batch limit values are rejected without overwriting disk state.
+	for field, bad := range map[string]string{
+		"photo_batch_size":        "-1",
+		"video_batch_size":        "-2",
+		"video_workers":           "0",
+		"video_pause":             "-5s",
+		"max_videos_per_run":      "-1",
+		"max_video_bytes_per_run": "nope",
+		"video_cooldown":          "forever",
+	} {
+		invalid := validSettingsForm()
+		invalid.Set(field, bad)
+		if recorder := postForm(handler, "/settings", invalid, cookie); recorder.Code != http.StatusBadRequest {
+			t.Errorf("invalid %s=%q returned %d, want 400", field, bad, recorder.Code)
+		}
 	}
 }

@@ -1490,3 +1490,78 @@ func tableColumns(t *testing.T, store *Store, table string) ([]string, error) {
 	}
 	return columns, rows.Err()
 }
+
+func TestVideoCooldownPersistenceAndPendingVideoQueries(t *testing.T) {
+	s := openTestStore(t)
+	if err := s.UpsertAlbum(Album{ID: "a1", Title: "Trip"}, noon); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAlbumSyncMode("a1", SyncAll); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []MediaItem{
+		{MediaKey: "v1", Filename: "v1.mp4", CapturedAt: noon.Add(time.Minute), IsVideo: true},
+		{MediaKey: "p1", Filename: "p1.jpg", CapturedAt: noon, IsVideo: false},
+		{MediaKey: "v2", Filename: "v2.mp4", CapturedAt: noon.Add(-time.Minute), IsVideo: true},
+	} {
+		if err := s.UpsertItem(item, noon); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.LinkItemToAlbum("a1", item.MediaKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cooldown, err := s.VideoCooldown()
+	if err != nil {
+		t.Fatalf("empty VideoCooldown: %v", err)
+	}
+	if cooldown.Active(noon) || !cooldown.Until.IsZero() {
+		t.Fatalf("expected zero cooldown, got %+v", cooldown)
+	}
+
+	until := noon.Add(24 * time.Hour)
+	if err := s.SetVideoCooldown(until, "HTTP 403", noon); err != nil {
+		t.Fatalf("SetVideoCooldown: %v", err)
+	}
+	cooldown, err = s.VideoCooldown()
+	if err != nil {
+		t.Fatalf("reading VideoCooldown: %v", err)
+	}
+	if !cooldown.Active(noon.Add(time.Hour)) || cooldown.Active(until) {
+		t.Fatalf("unexpected Active behavior for %+v", cooldown)
+	}
+	if cooldown.Reason != "HTTP 403" || !cooldown.Until.Equal(until) {
+		t.Fatalf("cooldown mismatch: %+v", cooldown)
+	}
+
+	// Upsert overwrites the single row.
+	later := until.Add(12 * time.Hour)
+	if err := s.SetVideoCooldown(later, "Retry-After", noon.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if cooldown, err = s.VideoCooldown(); err != nil || !cooldown.Until.Equal(later) || cooldown.Reason != "Retry-After" {
+		t.Fatalf("upsert failed: %+v, %v", cooldown, err)
+	}
+
+	if err := s.ClearVideoCooldown(); err != nil {
+		t.Fatal(err)
+	}
+	if cooldown, err = s.VideoCooldown(); err != nil || cooldown.Active(noon) || !cooldown.Until.IsZero() {
+		t.Fatalf("ClearVideoCooldown failed: %+v, %v", cooldown, err)
+	}
+
+	// Pending keeps videos; PendingWithoutVideos skips them so limit=1 still returns p1.
+	all, err := s.Pending(5, 1)
+	if err != nil || len(all) != 1 || all[0].MediaKey != "v1" {
+		t.Fatalf("Pending(5, 1) = %+v, %v; want [v1]", all, err)
+	}
+	photosOnly, err := s.PendingWithoutVideos(5, 1)
+	if err != nil || len(photosOnly) != 1 || photosOnly[0].MediaKey != "p1" {
+		t.Fatalf("PendingWithoutVideos(5, 1) = %+v, %v; want [p1]", photosOnly, err)
+	}
+	count, err := s.CountPendingVideos(5)
+	if err != nil || count != 2 {
+		t.Fatalf("CountPendingVideos(5) = %d, %v; want 2", count, err)
+	}
+}

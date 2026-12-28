@@ -41,7 +41,7 @@ func OutcomeOf(err error) store.Outcome {
 
 func outcomeOf(report Report, err error) store.Outcome {
 	switch {
-	case errors.Is(err, gphotos.ErrSessionRejected):
+	case errors.Is(err, gphotos.ErrSessionRejected) && !errors.Is(err, gphotos.ErrDownloadRestricted):
 		return store.OutcomeAuthRequired
 	case errors.Is(err, gphotos.ErrProtocolDrift):
 		return store.OutcomeDrift
@@ -54,7 +54,7 @@ func outcomeOf(report Report, err error) store.Outcome {
 		return store.OutcomeError
 	// An album left unread is not a failure — nothing was lost and nothing was written off — but
 	// it is not the whole job either, and a run reported as ok is one nobody looks at again.
-	case report.Failed > 0 || len(report.SkippedAlbums) > 0 || len(report.UnlistedAlbums) > 0:
+	case report.Failed > 0 || report.VideoCooldownTripped || len(report.SkippedAlbums) > 0 || len(report.UnlistedAlbums) > 0:
 		return store.OutcomePartial
 	default:
 		return store.OutcomeOK
@@ -65,9 +65,25 @@ func outcomeOf(report Report, err error) store.Outcome {
 // with no error at all and still has something the reader needs told, and sync_runs has one
 // column to tell them in — so the failure and the albums it did not read share it, in that order.
 func runDetail(report Report) string {
-	details := make([]string, 0, 3)
+	details := make([]string, 0, 4)
 	if report.Err != nil {
 		details = append(details, report.Err.Error())
+	}
+	if report.VideoCooldownTripped {
+		until := "the next run"
+		if !report.VideoCooldownUntil.IsZero() {
+			until = report.VideoCooldownUntil.Local().Format("2006-01-02 15:04")
+		}
+		details = append(details, fmt.Sprintf(
+			"Google restricted video downloads; videos are paused until %s so gpb does not keep retrying against the restriction. Photos are still being backed up.",
+			until))
+	} else if !report.VideoCooldownUntil.IsZero() {
+		details = append(details, fmt.Sprintf(
+			"Videos were skipped while the Google video download cooldown lasts (until %s).",
+			report.VideoCooldownUntil.Local().Format("2006-01-02 15:04")))
+	} else if report.VideosCapped {
+		details = append(details,
+			"Paused remaining videos after reaching this run's video limit; the next run will continue.")
 	}
 	if len(report.SkippedAlbums) > 0 {
 		details = append(details, listAlbums(report.SkippedAlbums,

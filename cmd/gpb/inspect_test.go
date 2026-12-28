@@ -3,9 +3,15 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"gpb/internal/store"
 )
 
 // motionXMP is the shape a 2026 Pixel writes: the video's length on a container item whose
@@ -100,5 +106,66 @@ func TestAZipIsListed(t *testing.T) {
 	}
 	if body.Kind != "ZIP" || len(body.ZipEntries) != 2 || body.ZipEntries[1].Name != "IMG_0138.mov" {
 		t.Errorf("read as %+v, want a zip listing both halves", body)
+	}
+}
+
+func TestZipInspectionStreamsHashesKindsExifAndMatchesBatchOrder(t *testing.T) {
+	jpegBytes := jpegWith("Exif\x00\x00payload")
+	mp4Bytes := []byte("\x00\x00\x00\x18ftypmp42video-body")
+	jpegSum := sha256.Sum256(jpegBytes)
+	mp4Sum := sha256.Sum256(mp4Bytes)
+
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	mod := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	h1 := &zip.FileHeader{Name: "PXL_1.jpg", Method: zip.Store, Modified: mod, Comment: "note"}
+	e1, err := writer.CreateHeader(h1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e1.Write(jpegBytes)
+
+	h2 := &zip.FileHeader{Name: "PXL_2.mp4", Method: zip.Deflate, Modified: mod}
+	e2, err := writer.CreateHeader(h2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.Write(mp4Bytes)
+
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := inspectFile(writeFile(t, "batch.zip", archive.Bytes()))
+	if err != nil {
+		t.Fatalf("inspecting batch.zip: %v", err)
+	}
+	if body.Kind != "ZIP" || len(body.ZipEntries) != 2 {
+		t.Fatalf("got %+v, want 2 zip entries", body)
+	}
+	if body.ZipEntries[0].Kind != "JPEG" || !body.ZipEntries[0].HasExif ||
+		body.ZipEntries[0].SHA256 != hex.EncodeToString(jpegSum[:]) || body.ZipEntries[0].Comment != "note" {
+		t.Errorf("entry 0 = %+v", body.ZipEntries[0])
+	}
+	if !strings.HasPrefix(body.ZipEntries[1].Kind, "MP4") ||
+		body.ZipEntries[1].SHA256 != hex.EncodeToString(mp4Sum[:]) {
+		t.Errorf("entry 1 = %+v", body.ZipEntries[1])
+	}
+
+	inOrder := matchBatchEntries([]store.MediaItem{
+		{MediaKey: "k1", SHA256: hex.EncodeToString(jpegSum[:])},
+		{MediaKey: "k2", SHA256: hex.EncodeToString(mp4Sum[:])},
+	}, body.ZipEntries)
+	if inOrder.matched != 2 || inOrder.orderVerdict != "yes" {
+		t.Errorf("in-order summary = %+v, want matched=2 orderVerdict=yes", inOrder)
+	}
+
+	reordered := matchBatchEntries([]store.MediaItem{
+		{MediaKey: "k2", SHA256: hex.EncodeToString(mp4Sum[:])},
+		{MediaKey: "k1", SHA256: hex.EncodeToString(jpegSum[:])},
+	}, body.ZipEntries)
+	if reordered.matched != 2 || reordered.orderVerdict != "no (reordered)" {
+		t.Errorf("reordered summary = %+v, want matched=2 orderVerdict=no (reordered)", reordered)
 	}
 }

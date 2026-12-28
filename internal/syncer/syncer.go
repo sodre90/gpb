@@ -29,6 +29,14 @@ type Source interface {
 	DownloadOriginal(ctx context.Context, mediaKey, albumID string, offset int64, w io.Writer) (gphotos.Download, error)
 }
 
+// BatchSource is an optional upgrade for Source. When implemented, the syncer fetches
+// multiple items in one pLFTfd ZIP archive instead of one RPC and GET per item.
+type BatchSource interface {
+	DownloadBatch(ctx context.Context, mediaKeys []string, w io.Writer) (gphotos.Download, error)
+}
+
+var _ BatchSource = (*gphotos.Client)(nil)
+
 // Exclusions reports items moved into the encrypted vault so sync skips
 // listing and downloading them again, and records newly spotted duplicate keys
 // whose content hash matches an excluded file.
@@ -56,6 +64,24 @@ type Options struct {
 	// MinFreeBytes is the headroom the pool's filesystem must keep. A run stops when it would
 	// eat into it, rather than discovering the end of the disk one failed write at a time.
 	MinFreeBytes int64
+	// PhotoBatchSize caps photos fetched together in one pLFTfd ZIP archive; 0 or 1 downloads
+	// photos individually.
+	PhotoBatchSize int
+	// VideoBatchSize caps videos fetched together in one pLFTfd ZIP archive; 0 or 1 downloads
+	// videos individually.
+	VideoBatchSize int
+	// VideoWorkers bounds concurrent video downloads inside the shared worker pool.
+	VideoWorkers int
+	// VideoPause is the quiet period between video download attempts.
+	VideoPause time.Duration
+	// MaxVideosPerRun caps videos started in one run; zero means unlimited.
+	MaxVideosPerRun int
+	// MaxVideoBytesPerRun caps wire bytes transferred for videos in one run; zero means unlimited.
+	MaxVideoBytesPerRun int64
+	// VideoCooldown is how long video downloads stay paused after Google restricts them.
+	VideoCooldown time.Duration
+	// VideoBreakerThreshold is consecutive video restriction failures before tripping cooldown.
+	VideoBreakerThreshold int
 	// AskAgainAfter is how long the feeder waits before asking the store for more work when the
 	// workers have run dry and the listing is still going. It only matters on a first run, when
 	// there is no backlog to be getting on with; after that the store always has more to offer
@@ -67,18 +93,26 @@ type Options struct {
 
 func DefaultOptions(poolDir, tempDir string) Options {
 	return Options{
-		PoolDir:           poolDir,
-		TempDir:           tempDir,
-		Workers:           3,
-		RequestsPerSecond: 2,
-		Burst:             2,
-		MaxItemFailures:   5,
-		BreakerThreshold:  8,
-		MaxItemsPerRun:    100000,
-		Backoff:           DefaultBackoff(),
-		MaxAttempts:       4,
-		MinFreeBytes:      DiskFloor,
-		AskAgainAfter:     15 * time.Second,
+		PoolDir:               poolDir,
+		TempDir:               tempDir,
+		Workers:               3,
+		RequestsPerSecond:     2,
+		Burst:                 2,
+		MaxItemFailures:       5,
+		BreakerThreshold:      8,
+		MaxItemsPerRun:        100000,
+		Backoff:               DefaultBackoff(),
+		MaxAttempts:           4,
+		MinFreeBytes:          DiskFloor,
+		PhotoBatchSize:        25,
+		VideoBatchSize:        5,
+		VideoWorkers:          1,
+		VideoPause:            10 * time.Second,
+		MaxVideosPerRun:       50,
+		MaxVideoBytesPerRun:   5 << 30,
+		VideoCooldown:         24 * time.Hour,
+		VideoBreakerThreshold: 3,
+		AskAgainAfter:         15 * time.Second,
 	}
 }
 
@@ -91,6 +125,7 @@ type Syncer struct {
 	limiter  *rate.Limiter
 	live     liveCounts
 	inFlight *inFlightBoard
+	batchSeq atomic.Int64
 }
 
 // Progress is a run's tally while it is still running. The durable counts are written once, at
@@ -154,12 +189,17 @@ func (s *Syncer) noteOwed(pending int) {
 // Report is what a run tells the outside world. It is returned even when the run fails, so a
 // caller can record the work that did land before the failure.
 type Report struct {
-	RunID      int64
-	Listed     int
-	Downloaded int
-	Failed     int
-	Skipped    int
-	Bytes      int64
+	RunID                int64
+	Listed               int
+	Downloaded           int
+	Failed               int
+	Skipped              int
+	Bytes                int64
+	VideosDownloaded     int
+	VideoBytes           int64
+	VideoCooldownUntil   time.Time
+	VideoCooldownTripped bool
+	VideosCapped         bool
 	// SkippedAlbums names the albums whose contents would not decode, and UnlistedAlbums the ones
 	// Google has stopped listing at all. Both went unread and the run finished anyway, but they
 	// ask different things of the user — a bug report and an unfollow — so they are counted apart.
@@ -225,13 +265,18 @@ func (s *Syncer) Run(ctx context.Context) (Report, error) {
 		return s.finish(report, err)
 	}
 
-	backlog, err := s.store.Pending(s.options.MaxItemFailures, s.options.MaxItemsPerRun)
+	vg := newVideoGuard(s.options, s.store)
+	if err := vg.loadCooldown(); err != nil {
+		return s.finish(report, err)
+	}
+
+	backlog, err := s.pendingBatch(vg)
 	if err != nil {
 		return s.finish(report, err)
 	}
 	log.Printf("syncer: %d items owed before this run lists anything", len(backlog))
 
-	return s.finish(s.listAndDownload(ctx, backlog, report))
+	return s.finish(s.listAndDownload(ctx, backlog, report, vg))
 }
 
 // tidyStagingDirectory drops partial downloads for items no longer owed. It belongs at the end
@@ -258,7 +303,7 @@ func (s *Syncer) tidyStagingDirectory() {
 
 // listAndDownload runs both halves of a backup at once, starting the workers on the backlog
 // while the listing is still discovering the rest.
-func (s *Syncer) listAndDownload(ctx context.Context, backlog []store.MediaItem, report Report) (Report, error) {
+func (s *Syncer) listAndDownload(ctx context.Context, backlog []store.MediaItem, report Report, vg *videoGuard) (Report, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -270,7 +315,7 @@ func (s *Syncer) listAndDownload(ctx context.Context, backlog []store.MediaItem,
 		listed, listErr = s.list(ctx)
 	}()
 
-	report, downloadErr := s.download(ctx, backlog, listingDone, report)
+	report, downloadErr := s.downloadWithGuard(ctx, backlog, listingDone, report, vg)
 
 	// A download that stopped early — a full disk, a tripped breaker — leaves the listing walking
 	// an account whose photos nothing is going to fetch, so it is cancelled rather than waited out.

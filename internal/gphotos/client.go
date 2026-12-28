@@ -172,7 +172,7 @@ func landedOnSignIn(response *http.Response) bool {
 func statusError(response *http.Response) error {
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("%w: HTTP %d", ErrSessionRejected, response.StatusCode)
+		return fmt.Errorf("%w: %w", ErrSessionRejected, &HTTPError{StatusCode: response.StatusCode, RetryAfter: retryAfter(response)})
 	default:
 		return &HTTPError{StatusCode: response.StatusCode, RetryAfter: retryAfter(response)}
 	}

@@ -24,7 +24,16 @@ const (
 // one process on it that will consume every byte it is given. Zero, written by hand, turns the
 // check off. The syncer enforces it and holds the same number as its own fallback; the two are
 // kept honest by a test in internal/engine, where both packages are already in scope.
-const defaultMinFreeBytes = 8 << 30
+const (
+	defaultMinFreeBytes        = 8 << 30
+	defaultPhotoBatchSize      = 25
+	defaultVideoBatchSize      = 5
+	defaultVideoWorkers        = 1
+	defaultVideoPause          = 10 * time.Second
+	defaultMaxVideosPerRun     = 50
+	defaultMaxVideoBytesPerRun = 5 << 30
+	defaultVideoCooldown       = 24 * time.Hour
+)
 
 type Config struct {
 	PhotosDir    string       `toml:"photos_dir"`
@@ -154,7 +163,14 @@ type Limits struct {
 	// altogether. That is why the key must never be absent from a file this program writes:
 	// Load decodes over Defaults, so a missing key keeps the floor, but a file saved without
 	// the key would come back as no floor at all.
-	MinFreeBytes int64 `toml:"min_free_bytes"`
+	MinFreeBytes        int64    `toml:"min_free_bytes"`
+	PhotoBatchSize      int      `toml:"photo_batch_size"`
+	VideoBatchSize      int      `toml:"video_batch_size"`
+	VideoWorkers        int      `toml:"video_workers"`
+	VideoPause          Duration `toml:"video_pause"`
+	MaxVideosPerRun     int      `toml:"max_videos_per_run"`
+	MaxVideoBytesPerRun int64    `toml:"max_video_bytes_per_run"`
+	VideoCooldown       Duration `toml:"video_cooldown"`
 }
 
 type Thumbs struct {
@@ -348,9 +364,16 @@ func Defaults() Config {
 			WarmupTimeout:  Duration{2 * time.Minute},
 		},
 		Limits: Limits{
-			DownloadWorkers:   3,
-			RequestsPerSecond: 2.0,
-			MinFreeBytes:      defaultMinFreeBytes,
+			DownloadWorkers:     3,
+			RequestsPerSecond:   2.0,
+			MinFreeBytes:        defaultMinFreeBytes,
+			PhotoBatchSize:      defaultPhotoBatchSize,
+			VideoBatchSize:      defaultVideoBatchSize,
+			VideoWorkers:        defaultVideoWorkers,
+			VideoPause:          Duration{defaultVideoPause},
+			MaxVideosPerRun:     defaultMaxVideosPerRun,
+			MaxVideoBytesPerRun: defaultMaxVideoBytesPerRun,
+			VideoCooldown:       Duration{defaultVideoCooldown},
 		},
 		Thumbs: Thumbs{
 			CacheMaxBytes:     1 << 30,
@@ -429,6 +452,27 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MinFreeBytes < 0 {
 		return fmt.Errorf("limits.min_free_bytes cannot be negative; use 0 to keep no reserve at all")
+	}
+	if c.Limits.PhotoBatchSize < 0 {
+		return fmt.Errorf("limits.photo_batch_size cannot be negative; use 0 or 1 to download photos individually")
+	}
+	if c.Limits.VideoBatchSize < 0 {
+		return fmt.Errorf("limits.video_batch_size cannot be negative; use 0 or 1 to download videos individually")
+	}
+	if c.Limits.VideoWorkers < 1 {
+		return fmt.Errorf("limits.video_workers must be at least 1")
+	}
+	if c.Limits.VideoPause.Duration < 0 {
+		return fmt.Errorf("limits.video_pause cannot be negative")
+	}
+	if c.Limits.MaxVideosPerRun < 0 {
+		return fmt.Errorf("limits.max_videos_per_run cannot be negative; use 0 for unlimited")
+	}
+	if c.Limits.MaxVideoBytesPerRun < 0 {
+		return fmt.Errorf("limits.max_video_bytes_per_run cannot be negative; use 0 for unlimited")
+	}
+	if c.Limits.VideoCooldown.Duration < 0 {
+		return fmt.Errorf("limits.video_cooldown cannot be negative")
 	}
 	if err := c.MQTT.validate(); err != nil {
 		return err

@@ -34,6 +34,7 @@ var sensors = []entity{
 	{component: "sensor", id: "last_outcome", name: "Last outcome", field: "last_outcome", icon: "mdi:history"},
 	{component: "sensor", id: "free_space", name: "Free space", field: "free_gb", deviceClass: "data_size", unit: "GB", stateClass: "measurement"},
 	{component: "binary_sensor", id: "google_session", name: "Google session needs attention", field: "session_problem", deviceClass: "problem"},
+	{component: "binary_sensor", id: "videos_paused", name: "Video downloads paused", field: "videos_paused", deviceClass: "problem"},
 }
 
 // discoveryTopic is where Home Assistant looks. The node id keeps every topic this program writes

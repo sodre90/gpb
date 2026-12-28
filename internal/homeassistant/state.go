@@ -22,6 +22,7 @@ type State struct {
 	// SessionProblem is a truth rather than a word because the entity reading it is a problem
 	// sensor, and Home Assistant reads any non-empty word as a problem — "ok" included.
 	SessionProblem bool `json:"session_problem"`
+	VideosPaused   bool `json:"videos_paused"`
 	// Library is the whole-library setting in the words the selector offers, because a select
 	// entity's state has to be one of its own options or Home Assistant shows it as unknown.
 	Library string `json:"library"`

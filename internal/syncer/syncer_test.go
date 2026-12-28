@@ -244,6 +244,7 @@ func newHarness(t *testing.T, mode store.SyncMode, bodies map[string]string) *ha
 	// protect here — it would only make the suite fail on whichever machine happens to be full.
 	// TestARunStopsBeforeEatingIntoTheFreeSpaceFloor sets its own.
 	options.MinFreeBytes = 0
+	options.VideoPause = 0
 	options.RequestsPerSecond = 1000
 	options.Burst = 1000
 	options.Backoff = Backoff{Base: time.Millisecond, Max: 2 * time.Millisecond}
