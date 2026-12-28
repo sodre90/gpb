@@ -1157,3 +1157,198 @@ func TestVaultAlbumsCRUDSealedAndBackwardCompat(t *testing.T) {
 		t.Fatalf("expected AlbumIDs stripped after DeleteAlbum, got %v", absorbedAfter.AlbumIDs)
 	}
 }
+
+func TestAlbumNameForRelPath(t *testing.T) {
+	longSeg := strings.Repeat("é", 220)
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"photo.jpg", ""},
+		{"./photo.jpg", ""},
+		{"/etc/passwd", ""},
+		{" /etc/passwd", ""},
+		{"/Trip/photo.jpg", ""},
+		{`C:\Users\photo.jpg`, ""},
+		{` C:\Users\photo.jpg`, ""},
+		{` \\server\share\a.jpg`, ""},
+		{"c:/Trip/photo.jpg", ""},
+		{"../secret.txt", ""},
+		{"Trip/../secret.txt", ""},
+		{"Trip/..", ""},
+		{"Trip/.", ""},
+		{"Trip/", ""},
+		{"Trip/photo.jpg", "Trip"},
+		{"Trip/Day 1/photo.jpg", "Trip / Day 1"},
+		{`Trip\Day 1\photo.jpg`, "Trip / Day 1"},
+		{"Trip/./Day 1//photo.jpg", "Trip / Day 1"},
+		{"  Trip  /  Day 1  /photo.jpg", "Trip / Day 1"},
+		{"Trip\x00/\x1fDay 1\x7f/photo.jpg", "Trip / Day 1"},
+		{"Reise/München/日本語/bild.jpg", "Reise / München / 日本語"},
+		{longSeg + "/photo.jpg", strings.Repeat("é", 200)},
+	}
+	for _, tc := range cases {
+		if got := AlbumNameForRelPath(tc.in); got != tc.want {
+			t.Errorf("AlbumNameForRelPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestOSJunkHelpers(t *testing.T) {
+	for _, name := range []string{".DS_Store", ".ds_store", "Thumbs.db", "THUMBS.DB", "desktop.ini", "Desktop.INI", "._photo.jpg", `Trip\._meta`, "Trip/.DS_Store"} {
+		if !IsOSJunkFile(name) {
+			t.Errorf("expected IsOSJunkFile(%q) = true", name)
+		}
+	}
+	for _, name := range []string{"photo.jpg", "notes.txt", ".gitignore", "my_thumbs.db.bak"} {
+		if IsOSJunkFile(name) {
+			t.Errorf("expected IsOSJunkFile(%q) = false", name)
+		}
+	}
+	for _, name := range []string{"__MACOSX", "__macosx", "__MacOSX"} {
+		if !IsOSJunkDir(name) {
+			t.Errorf("expected IsOSJunkDir(%q) = true", name)
+		}
+	}
+	if IsOSJunkDir("Trip") || IsOSJunkDir("MACOSX") {
+		t.Errorf("unexpected IsOSJunkDir match")
+	}
+	for _, rel := range []string{"Trip/.DS_Store", "Trip/Day 1/._a.jpg", "__MACOSX/Trip/a.jpg", `Trip\__macosx\a.jpg`, "Trip/Thumbs.db"} {
+		if !IsOSJunkPath(rel) {
+			t.Errorf("expected IsOSJunkPath(%q) = true", rel)
+		}
+	}
+	for _, rel := range []string{"Trip/Day 1/a.jpg", "Trip/photo.jpg"} {
+		if IsOSJunkPath(rel) {
+			t.Errorf("expected IsOSJunkPath(%q) = false", rel)
+		}
+	}
+}
+
+func TestAlbumNamesAutoCreatedReusedMergedAndBatched(t *testing.T) {
+	v, _, _ := testVault(t)
+	s, err := v.Unlock("correct-horse-battery-staple")
+	if err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	existing, err := s.CreateAlbum("Trip")
+	if err != nil {
+		t.Fatalf("CreateAlbum: %v", err)
+	}
+	manual, err := s.CreateAlbum("Favorites")
+	if err != nil {
+		t.Fatalf("CreateAlbum manual: %v", err)
+	}
+	s.Lock()
+
+	// Session.Seal must refuse a locked session.
+	if _, err := s.Seal(context.Background(), bytes.NewReader([]byte("nope")), BlobMeta{Filename: "nope.txt", MIME: "text/plain", Kind: KindFile}, nil); !errors.Is(err, ErrLocked) {
+		t.Fatalf("expected ErrLocked from Session.Seal when locked, got %v", err)
+	}
+
+	// Seal while locked: one item reuses "Trip" case-insensitively and merges explicit AlbumIDs,
+	// another creates "Trip / Day 1", and another creates "Trip / Day 2" with control chars stripped.
+	sealed1, err := v.Seal(context.Background(), bytes.NewReader([]byte("one")), BlobMeta{
+		Filename:   "one.txt",
+		MIME:       "text/plain",
+		Kind:       KindFile,
+		AlbumIDs:   []string{manual.ID},
+		AlbumNames: []string{"trip", "   ", "\x00\x7f"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Seal one: %v", err)
+	}
+	sealed2, err := v.Seal(context.Background(), bytes.NewReader([]byte("two")), BlobMeta{
+		Filename:   "two.txt",
+		MIME:       "text/plain",
+		Kind:       KindFile,
+		AlbumNames: []string{"Trip / Day 1", "trip / day 1"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Seal two: %v", err)
+	}
+
+	s2, err := v.Unlock("correct-horse-battery-staple")
+	if err != nil {
+		t.Fatalf("Unlock s2: %v", err)
+	}
+	defer s2.Lock()
+
+	albums, err := s2.ListAlbums()
+	if err != nil {
+		t.Fatalf("ListAlbums: %v", err)
+	}
+	if len(albums) != 3 {
+		t.Fatalf("expected 3 albums (Favorites, Trip, Trip / Day 1), got %+v", albums)
+	}
+	var day1 VaultAlbum
+	for _, a := range albums {
+		if a.Name == "Trip / Day 1" {
+			day1 = a
+		}
+	}
+	if day1.ID == "" {
+		t.Fatalf("expected auto-created album 'Trip / Day 1', got %+v", albums)
+	}
+
+	e1, err := s2.Get(sealed1.ID)
+	if err != nil {
+		t.Fatalf("Get e1: %v", err)
+	}
+	if len(e1.AlbumIDs) != 2 || e1.AlbumIDs[0] != manual.ID || e1.AlbumIDs[1] != existing.ID {
+		t.Fatalf("expected e1 AlbumIDs=[%s %s], got %v", manual.ID, existing.ID, e1.AlbumIDs)
+	}
+	e2, err := s2.Get(sealed2.ID)
+	if err != nil {
+		t.Fatalf("Get e2: %v", err)
+	}
+	if len(e2.AlbumIDs) != 1 || e2.AlbumIDs[0] != day1.ID {
+		t.Fatalf("expected e2 AlbumIDs=[%s], got %v", day1.ID, e2.AlbumIDs)
+	}
+
+	// Unlocked batching via Session.Seal + single SyncInbox creates nested albums in one commit.
+	sealed3, err := s2.Seal(context.Background(), bytes.NewReader([]byte("three")), BlobMeta{
+		Filename:   "three.txt",
+		MIME:       "text/plain",
+		Kind:       KindFile,
+		AlbumNames: []string{"Batch / A"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Session.Seal 3: %v", err)
+	}
+	sealed4, err := s2.Seal(context.Background(), bytes.NewReader([]byte("four")), BlobMeta{
+		Filename:   "four.txt",
+		MIME:       "text/plain",
+		Kind:       KindFile,
+		AlbumNames: []string{"batch / a", "Batch / B\x07"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Session.Seal 4: %v", err)
+	}
+	absorbed, _, err := s2.SyncInbox()
+	if err != nil {
+		t.Fatalf("SyncInbox: %v", err)
+	}
+	if absorbed != 2 {
+		t.Fatalf("expected 2 absorbed items in batch, got %d", absorbed)
+	}
+	albumsAfter, err := s2.ListAlbums()
+	if err != nil {
+		t.Fatalf("ListAlbums after batch: %v", err)
+	}
+	if len(albumsAfter) != 5 {
+		t.Fatalf("expected 5 total albums after batch, got %+v", albumsAfter)
+	}
+	e3, err := s2.Get(sealed3.ID)
+	if err != nil {
+		t.Fatalf("Get e3: %v", err)
+	}
+	e4, err := s2.Get(sealed4.ID)
+	if err != nil {
+		t.Fatalf("Get e4: %v", err)
+	}
+	if len(e3.AlbumIDs) != 1 || len(e4.AlbumIDs) != 2 || e4.AlbumIDs[0] != e3.AlbumIDs[0] {
+		t.Fatalf("expected shared Batch / A ID and second Batch / B ID, got e3=%v e4=%v", e3.AlbumIDs, e4.AlbumIDs)
+	}
+}

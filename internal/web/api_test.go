@@ -668,3 +668,98 @@ func TestAPIReviewEndpoints(t *testing.T) {
 		t.Errorf("unexpected busy error body: %s", busyRec.Body.String())
 	}
 }
+
+func TestAPIVaultDirectoryUploadAndSeal(t *testing.T) {
+	server, _ := newVaultTestServer(t)
+	handler := server.Handler()
+
+	loginRec := apiJSON(handler, http.MethodPost, "/api/v1/login", "", map[string]string{"password": testPassword})
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var loginResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
+	token := loginResp.Token
+
+	initRec := apiJSON(handler, http.MethodPost, "/api/v1/vault/init", token, map[string]string{
+		"passphrase": testVaultPass,
+		"confirm":    testVaultPass,
+	})
+	if initRec.Code != http.StatusCreated {
+		t.Fatalf("vault init failed: %d %s", initRec.Code, initRec.Body.String())
+	}
+
+	ct, body := makeMultipartWithRelPaths(t, "", "notes", "tag1", []uploadTestPart{
+		{relPath: "Summer/Beach/a.txt", filename: "a.txt", body: []byte("alpha")},
+		{relPath: "Summer/Beach/.DS_Store", filename: ".DS_Store", body: []byte("junk")},
+		{relPath: "Summer/City/b.txt", filename: "b.txt", body: []byte("beta")},
+	})
+	upRec := apiRequest(handler, http.MethodPost, "/api/v1/vault/upload", token, body, ct)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("api vault upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct {
+		Items []apiVaultItem `json:"items"`
+	}
+	if err := json.Unmarshal(upRec.Body.Bytes(), &upResp); err != nil {
+		t.Fatalf("decode upload response: %v", err)
+	}
+	if len(upResp.Items) != 2 || upResp.Items[0].Filename != "a.txt" || upResp.Items[1].Filename != "b.txt" {
+		t.Fatalf("expected items [a.txt b.txt] in sealed order, got %+v", upResp.Items)
+	}
+	if len(upResp.Items[0].AlbumIDs) != 1 || len(upResp.Items[1].AlbumIDs) != 1 || upResp.Items[0].AlbumIDs[0] == upResp.Items[1].AlbumIDs[0] {
+		t.Fatalf("expected distinct auto-created album IDs, got %+v", upResp.Items)
+	}
+
+	// Lock and seal via API with relative_path, then unlock and verify albums.
+	if rec := apiJSON(handler, http.MethodPost, "/api/v1/vault/lock", token, nil); rec.Code != http.StatusOK {
+		t.Fatalf("api vault lock failed: %d", rec.Code)
+	}
+	sct, sbody := makeMultipartWithRelPaths(t, "", "", "", []uploadTestPart{
+		{relPath: "Autumn/Hike/c.txt", filename: "c.txt", body: []byte("gamma")},
+		{relPath: "Autumn/__MACOSX/._c.txt", filename: "._c.txt", body: []byte("junk")},
+	})
+	sealRec := apiRequest(handler, http.MethodPost, "/api/v1/vault/seal", token, sbody, sct)
+	if sealRec.Code != http.StatusCreated {
+		t.Fatalf("api vault seal failed: %d %s", sealRec.Code, sealRec.Body.String())
+	}
+	var sealResp struct {
+		Sealed []map[string]any `json:"sealed"`
+	}
+	_ = json.Unmarshal(sealRec.Body.Bytes(), &sealResp)
+	if len(sealResp.Sealed) != 1 {
+		t.Fatalf("expected 1 sealed item (junk filtered), got %+v", sealResp.Sealed)
+	}
+
+	if rec := apiJSON(handler, http.MethodPost, "/api/v1/vault/unlock", token, map[string]string{"passphrase": testVaultPass}); rec.Code != http.StatusOK {
+		t.Fatalf("api vault unlock failed: %d %s", rec.Code, rec.Body.String())
+	}
+	listRec := apiJSON(handler, http.MethodGet, "/api/v1/vault/items", token, nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("api vault items failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Items  []apiVaultItem  `json:"items"`
+		Albums []apiVaultAlbum `json:"albums"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+	albumByName := make(map[string]apiVaultAlbum, len(listResp.Albums))
+	for _, a := range listResp.Albums {
+		albumByName[a.Name] = a
+	}
+	for _, want := range []string{"Summer / Beach", "Summer / City", "Autumn / Hike"} {
+		if _, ok := albumByName[want]; !ok {
+			t.Errorf("expected album %q, got %+v", want, listResp.Albums)
+		}
+	}
+	for _, item := range listResp.Items {
+		if item.Filename == "c.txt" {
+			wantID := albumByName["Autumn / Hike"].ID
+			if len(item.AlbumIDs) != 1 || item.AlbumIDs[0] != wantID {
+				t.Errorf("c.txt AlbumIDs = %v, want [%s]", item.AlbumIDs, wantID)
+			}
+		}
+	}
+}

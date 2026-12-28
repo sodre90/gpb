@@ -836,16 +836,23 @@ func (s *Session) findEntryLocked(id string) (int, Entry, error) {
 	return -1, Entry{}, ErrItemNotFound
 }
 
-// Add seals src into the vault, absorbs it from inbox/ into the index and blobs/,
-// and returns the absorbed Entry.
-func (s *Session) Add(ctx context.Context, src io.Reader, meta BlobMeta, thumb []byte) (Entry, error) {
+// Seal encrypts src into inbox/ using the vault public key after verifying this
+// session is still unlocked. Call SyncInbox once after sealing a batch to commit
+// all items and any auto-created albums atomically.
+func (s *Session) Seal(ctx context.Context, src io.Reader, meta BlobMeta, thumb []byte) (*SealedItem, error) {
 	s.mu.Lock()
 	err := s.ensureUnlocked()
 	s.mu.Unlock()
 	if err != nil {
-		return Entry{}, err
+		return nil, err
 	}
-	sealed, err := s.vault.Seal(ctx, src, meta, thumb)
+	return s.vault.Seal(ctx, src, meta, thumb)
+}
+
+// Add seals src into the vault, absorbs it from inbox/ into the index and blobs/,
+// and returns the absorbed Entry.
+func (s *Session) Add(ctx context.Context, src io.Reader, meta BlobMeta, thumb []byte) (Entry, error) {
+	sealed, err := s.Seal(ctx, src, meta, thumb)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -977,6 +984,16 @@ func (s *Session) absorbInboxLocked() (int, []string, error) {
 	for _, e := range s.index.Items {
 		existingByID[e.ID] = e
 	}
+	albums := slices.Clone(s.index.Albums)
+	albumByLowerName := make(map[string]string, len(albums))
+	for _, a := range albums {
+		key := strings.ToLower(strings.TrimSpace(a.Name))
+		if key != "" {
+			if _, exists := albumByLowerName[key]; !exists {
+				albumByLowerName[key] = a.ID
+			}
+		}
+	}
 
 	quarantineFile := func(srcPath, name, reason string) {
 		var suffix [4]byte
@@ -1046,6 +1063,31 @@ func (s *Session) absorbInboxLocked() (int, []string, error) {
 		if addedAt.IsZero() {
 			addedAt = time.Now().UTC()
 		}
+		entryAlbumIDs := filterExistingAlbumIDs(meta.AlbumIDs, albums)
+		for _, rawName := range meta.AlbumNames {
+			name := truncateAlbumName(rawName)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			aid, exists := albumByLowerName[key]
+			if !exists {
+				var rawID [itemIDLen]byte
+				if _, err := rand.Read(rawID[:]); err != nil {
+					return 0, warnings, err
+				}
+				aid = hex.EncodeToString(rawID[:])
+				albums = append(albums, VaultAlbum{
+					ID:        aid,
+					Name:      name,
+					CreatedAt: time.Now().UTC(),
+				})
+				albumByLowerName[key] = aid
+			}
+			if !slices.Contains(entryAlbumIDs, aid) {
+				entryAlbumIDs = append(entryAlbumIDs, aid)
+			}
+		}
 		entry := Entry{
 			ID:             idHex,
 			HeaderHash:     hdrHashHex,
@@ -1057,7 +1099,7 @@ func (s *Session) absorbInboxLocked() (int, []string, error) {
 			AddedAt:        addedAt,
 			Notes:          meta.Notes,
 			Tags:           meta.Tags,
-			AlbumIDs:       filterExistingAlbumIDs(meta.AlbumIDs, s.index.Albums),
+			AlbumIDs:       entryAlbumIDs,
 			Kind:           meta.Kind,
 			HasThumb:       hasThumb,
 			SourceMediaKey: meta.SourceMediaKey,
@@ -1068,11 +1110,12 @@ func (s *Session) absorbInboxLocked() (int, []string, error) {
 	}
 
 	if len(newEntries) > 0 {
-		// Crash-safe order: commit updated index.gpbv BEFORE moving blobs out of inbox/.
+		// Crash-safe order: commit updated index.gpbv (including any auto-created albums)
+		// BEFORE moving blobs out of inbox/.
 		updated := &Index{
 			Generation: s.index.Generation,
 			Items:      make([]Entry, 0, len(s.index.Items)+len(newEntries)),
-			Albums:     slices.Clone(s.index.Albums),
+			Albums:     albums,
 		}
 		updated.Items = append(updated.Items, s.index.Items...)
 		updated.Items = append(updated.Items, newEntries...)

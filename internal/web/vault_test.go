@@ -1038,4 +1038,241 @@ func TestVaultHTMLMetadataOrderingAndAlbumFilterPreservation(t *testing.T) {
 	if !(sNotesIdx < sFilesIdx && sTagsIdx < sFilesIdx) {
 		t.Fatalf("expected notes and tags before files in locked seal form DOM (notes=%d tags=%d files=%d)", sNotesIdx, sTagsIdx, sFilesIdx)
 	}
+	if !strings.Contains(unlockedHTML, `id="vault-upload-dir"`) || !strings.Contains(unlockedHTML, `data-dropzone-dir-input`) || !strings.Contains(unlockedHTML, `webkitdirectory`) {
+		t.Fatalf("expected unlocked form to include folder picker input with webkitdirectory")
+	}
+	if !strings.Contains(lockedHTML, `id="vault-seal-dir"`) || !strings.Contains(lockedHTML, `data-dropzone-mode="seal"`) {
+		t.Fatalf("expected locked form to include folder picker input and data-dropzone-mode=seal")
+	}
+}
+
+type uploadTestPart struct {
+	relPath  string
+	filename string
+	body     []byte
+}
+
+func makeMultipartWithRelPaths(t *testing.T, albumID, notes, tags string, parts []uploadTestPart) (string, *bytes.Buffer) {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	if albumID != "" {
+		if err := mw.WriteField("album_id", albumID); err != nil {
+			t.Fatalf("writing album_id: %v", err)
+		}
+	}
+	if notes != "" {
+		if err := mw.WriteField("notes", notes); err != nil {
+			t.Fatalf("writing notes: %v", err)
+		}
+	}
+	if tags != "" {
+		if err := mw.WriteField("tags", tags); err != nil {
+			t.Fatalf("writing tags: %v", err)
+		}
+	}
+	for _, p := range parts {
+		if p.relPath != "" {
+			if err := mw.WriteField("relative_path", p.relPath); err != nil {
+				t.Fatalf("writing relative_path %q: %v", p.relPath, err)
+			}
+		}
+		pw, err := mw.CreateFormFile("files", p.filename)
+		if err != nil {
+			t.Fatalf("creating file part %q: %v", p.filename, err)
+		}
+		if _, err := pw.Write(p.body); err != nil {
+			t.Fatalf("writing file part %q: %v", p.filename, err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("closing multipart writer: %v", err)
+	}
+	return mw.FormDataContentType(), &body
+}
+
+func TestVaultDirectoryUploadWebAndSeal(t *testing.T) {
+	server, _ := newVaultTestServer(t)
+	handler := server.Handler()
+	cookie := login(t, handler)
+
+	if rec := localPostForm(handler, "/vault/init", url.Values{
+		"passphrase": {testVaultPass},
+		"confirm":    {testVaultPass},
+	}, cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("vault init returned %d", rec.Code)
+	}
+
+	sess, _, _, ok := server.vaultSessions.get(cookie.Value, 15*time.Minute)
+	if !ok {
+		t.Fatal("expected unlocked vault session")
+	}
+	dropdownAlbum, err := sess.CreateAlbum("Dropdown Album")
+	if err != nil {
+		t.Fatalf("CreateAlbum dropdown: %v", err)
+	}
+	existingTrip, err := sess.CreateAlbum("Trip")
+	if err != nil {
+		t.Fatalf("CreateAlbum Trip: %v", err)
+	}
+
+	// Unlocked upload with nested folders, loose file, OS junk, dropdown album_id, and existing album reuse.
+	ct, body := makeMultipartWithRelPaths(t, dropdownAlbum.ID, "folder note", "travel", []uploadTestPart{
+		{relPath: "trip/root.jpg", filename: "root.jpg", body: makeTestJPEG(t, 16, 16)},
+		{relPath: "Trip/Day 1/day1.txt", filename: "day1.txt", body: []byte("day one")},
+		{relPath: "Trip/.DS_Store", filename: ".DS_Store", body: []byte("junk")},
+		{relPath: "Trip/__MACOSX/._day1.txt", filename: "._day1.txt", body: []byte("junk")},
+		{filename: "loose.txt", body: []byte("loose file")},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/vault/upload", body)
+	req.RemoteAddr = "127.0.0.1:43210"
+	req.Header.Set("Content-Type", ct)
+	rec := doReq(handler, req, cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("vault directory upload returned %d: %s", rec.Code, rec.Body.String())
+	}
+	loc := rec.Header().Get("Location")
+	if !strings.Contains(loc, "3+files") || !strings.Contains(loc, "2+folder+albums") {
+		t.Fatalf("unexpected upload redirect notice: %q", loc)
+	}
+
+	albums, err := sess.ListAlbums()
+	if err != nil {
+		t.Fatalf("ListAlbums: %v", err)
+	}
+	byName := make(map[string]vault.VaultAlbum, len(albums))
+	for _, a := range albums {
+		byName[a.Name] = a
+	}
+	if _, ok := byName["Trip / Day 1"]; !ok {
+		t.Fatalf("expected auto-created album 'Trip / Day 1', got %+v", albums)
+	}
+	if len(albums) != 3 {
+		t.Fatalf("expected exactly 3 albums (Dropdown Album, Trip, Trip / Day 1), got %+v", albums)
+	}
+
+	entries, err := sess.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 items (junk skipped), got %+v", entries)
+	}
+	byFile := make(map[string]vault.Entry, len(entries))
+	for _, e := range entries {
+		byFile[e.Filename] = e
+	}
+	if got := byFile["root.jpg"].AlbumIDs; len(got) != 2 || got[0] != dropdownAlbum.ID || got[1] != existingTrip.ID {
+		t.Fatalf("root.jpg album IDs = %v, want [%s %s]", got, dropdownAlbum.ID, existingTrip.ID)
+	}
+	if got := byFile["day1.txt"].AlbumIDs; len(got) != 2 || got[0] != dropdownAlbum.ID || got[1] != byName["Trip / Day 1"].ID {
+		t.Fatalf("day1.txt album IDs = %v, want [%s %s]", got, dropdownAlbum.ID, byName["Trip / Day 1"].ID)
+	}
+	if got := byFile["loose.txt"].AlbumIDs; len(got) != 1 || got[0] != dropdownAlbum.ID {
+		t.Fatalf("loose.txt album IDs = %v, want [%s] (relative_path must not leak)", got, dropdownAlbum.ID)
+	}
+
+	// Non-JS fallback: raw filename with folder path creates album, traversal does not.
+	ct2, body2 := makeMultipartWithRelPaths(t, "", "", "", []uploadTestPart{
+		{filename: "Roadtrip/Stop 1/map.txt", body: []byte("map")},
+		{filename: "../../etc/passwd", body: []byte("not-etc-passwd")},
+	})
+	req2 := httptest.NewRequest(http.MethodPost, "/vault/upload", body2)
+	req2.RemoteAddr = "127.0.0.1:43210"
+	req2.Header.Set("Content-Type", ct2)
+	rec2 := doReq(handler, req2, cookie)
+	if rec2.Code != http.StatusSeeOther {
+		t.Fatalf("non-JS fallback upload returned %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if loc2 := rec2.Header().Get("Location"); !strings.Contains(loc2, "1+folder+album") || strings.Contains(loc2, "Roadtrip") {
+		t.Fatalf("expected single folder album notice without leaking album name, got %q", loc2)
+	}
+	albums2, _ := sess.ListAlbums()
+	roadtripID := ""
+	for _, a := range albums2 {
+		if a.Name == "Roadtrip / Stop 1" {
+			roadtripID = a.ID
+		}
+	}
+	if roadtripID == "" {
+		t.Fatalf("expected 'Roadtrip / Stop 1' album from raw filename, got %+v", albums2)
+	}
+	entries2, _ := sess.List()
+	for _, e := range entries2 {
+		if e.Filename == "map.txt" && (len(e.AlbumIDs) != 1 || e.AlbumIDs[0] != roadtripID) {
+			t.Fatalf("map.txt AlbumIDs = %v, want [%s]", e.AlbumIDs, roadtripID)
+		}
+		if e.Filename == "passwd" && len(e.AlbumIDs) != 0 {
+			t.Fatalf("traversal upload passwd should have no albums, got %v", e.AlbumIDs)
+		}
+	}
+
+	// Locked seal with relative_path -> unlock -> album auto-created and populated.
+	if rec := localPostForm(handler, "/vault/lock", url.Values{}, cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("lock returned %d", rec.Code)
+	}
+	ct3, body3 := makeMultipartWithRelPaths(t, "", "sealed", "", []uploadTestPart{
+		{relPath: "Winter/Cabin/fire.txt", filename: "fire.txt", body: []byte("warm")},
+		{relPath: "Winter/Cabin/Thumbs.db", filename: "Thumbs.db", body: []byte("junk")},
+	})
+	req3 := httptest.NewRequest(http.MethodPost, "/vault/seal", body3)
+	req3.RemoteAddr = "127.0.0.1:43210"
+	req3.Header.Set("Content-Type", ct3)
+	rec3 := doReq(handler, req3, cookie)
+	if rec3.Code != http.StatusSeeOther {
+		t.Fatalf("vault seal returned %d: %s", rec3.Code, rec3.Body.String())
+	}
+	if loc3 := rec3.Header().Get("Location"); !strings.Contains(loc3, "1+file") || !strings.Contains(loc3, "1+folder+album") || strings.Contains(loc3, "Winter") {
+		t.Fatalf("expected seal redirect notice without leaking album name, got %q", loc3)
+	}
+	if rec := localPostForm(handler, "/vault/unlock", url.Values{"passphrase": {testVaultPass}}, cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("unlock returned %d", rec.Code)
+	}
+	sess2, _, _, ok := server.vaultSessions.get(cookie.Value, 15*time.Minute)
+	if !ok {
+		t.Fatal("expected unlocked session after unlock")
+	}
+	albums3, _ := sess2.ListAlbums()
+	winterID := ""
+	for _, a := range albums3 {
+		if a.Name == "Winter / Cabin" {
+			winterID = a.ID
+		}
+	}
+	if winterID == "" {
+		t.Fatalf("expected 'Winter / Cabin' album after unlock, got %+v", albums3)
+	}
+	entries3, _ := sess2.List()
+	foundFire := false
+	for _, e := range entries3 {
+		if e.Filename == "Thumbs.db" {
+			t.Fatalf("Thumbs.db inside folder should have been skipped")
+		}
+		if e.Filename == "fire.txt" {
+			foundFire = true
+			if len(e.AlbumIDs) != 1 || e.AlbumIDs[0] != winterID {
+				t.Fatalf("fire.txt AlbumIDs = %v, want [%s]", e.AlbumIDs, winterID)
+			}
+		}
+	}
+	if !foundFire {
+		t.Fatalf("expected fire.txt after unlock")
+	}
+
+	// If the vault session locks before any file is sealed during /vault/upload, return 403
+	// instead of falsely redirecting as if files were saved in the inbox.
+	sess2.Lock()
+	ct4, body4 := makeMultipartWithRelPaths(t, "", "", "", []uploadTestPart{
+		{relPath: "Late/miss.txt", filename: "miss.txt", body: []byte("missed")},
+	})
+	req4 := httptest.NewRequest(http.MethodPost, "/vault/upload", body4)
+	req4.RemoteAddr = "127.0.0.1:43210"
+	req4.Header.Set("Content-Type", ct4)
+	rec4 := doReq(handler, req4, cookie)
+	if rec4.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when vault session locked before sealing any file, got %d: %s", rec4.Code, rec4.Body.String())
+	}
+	if strings.Contains(rec4.Body.String(), "sealed into the vault inbox") {
+		t.Fatalf("expected honest error when 0 files were sealed, got: %s", rec4.Body.String())
+	}
 }

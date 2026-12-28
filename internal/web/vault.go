@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -646,7 +648,7 @@ func (s *Server) handleVaultSeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	count, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
+	count, folderAlbums, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
 		_, err := v.Seal(r.Context(), src, meta, thumb)
 		return err
 	})
@@ -663,7 +665,16 @@ func (s *Server) handleVaultSeal(w http.ResponseWriter, r *http.Request) {
 		s.renderVault(w, r, http.StatusBadRequest, "Choose at least one file to seal.", "", nil, false)
 		return
 	}
-	redirectVault(w, r, "notice", fmt.Sprintf("Sealed %s into the inbox. Unlock the vault to read and file them.", quantity(count, "file")))
+	var notice string
+	switch len(folderAlbums) {
+	case 0:
+		notice = fmt.Sprintf("Sealed %s into the inbox. Unlock the vault to read and file them.", quantity(count, "file"))
+	case 1:
+		notice = fmt.Sprintf("Sealed %s into the inbox for 1 folder album. Unlock the vault to read and file them.", quantity(count, "file"))
+	default:
+		notice = fmt.Sprintf("Sealed %s into the inbox across %s. Unlock the vault to read and file them.", quantity(count, "file"), quantity(len(folderAlbums), "folder album"))
+	}
+	redirectVault(w, r, "notice", notice)
 }
 
 func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
@@ -671,19 +682,32 @@ func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.vaultConfig()
-	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	sid := sessionIDFrom(r)
+	idleTTL := s.vaultAutoLock(cfg)
+	sess, _, _, unlocked := s.vaultSessions.get(sid, idleTTL)
 	if !unlocked {
 		s.renderVault(w, r, http.StatusForbidden, "Unlock the vault before uploading directly, or seal files into the inbox while locked.", "", nil, false)
 		return
 	}
 
-	count, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
-		_, err := sess.Add(r.Context(), src, meta, thumb)
+	count, folderAlbums, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
+		cur, _, _, ok := s.vaultSessions.get(sid, idleTTL)
+		if !ok || cur != sess {
+			return vault.ErrLocked
+		}
+		_, err := sess.Seal(r.Context(), src, meta, thumb)
 		return err
 	})
 	if err != nil {
+		if count > 0 && !errors.Is(err, vault.ErrLocked) {
+			_, _, _ = sess.SyncInbox()
+		}
 		if errors.Is(err, vault.ErrLocked) {
-			redirectVault(w, r, "notice", "File was encrypted and sealed into the vault inbox, but your session auto-locked; unlock again to see it.")
+			if count == 0 {
+				s.renderVault(w, r, http.StatusForbidden, "Your vault session locked before any files were encrypted. Unlock the vault and try again.", "", nil, false)
+				return
+			}
+			s.renderVault(w, r, http.StatusConflict, fmt.Sprintf("Only %s were encrypted and sealed into the vault inbox before your session locked; the remaining files were not uploaded. Unlock the vault to see what was saved.", quantity(count, "file")), "", nil, false)
 			return
 		}
 		if errors.Is(err, errInsufficientStorage) {
@@ -698,11 +722,29 @@ func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
 		s.renderVault(w, r, http.StatusBadRequest, "Choose at least one file to upload.", "", nil, false)
 		return
 	}
-	if _, _, _, stillUnlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg)); !stillUnlocked {
-		redirectVault(w, r, "notice", "File was encrypted and sealed into the vault inbox, but your session auto-locked; unlock again to see it.")
+	if _, _, syncErr := sess.SyncInbox(); syncErr != nil {
+		if errors.Is(syncErr, vault.ErrLocked) {
+			redirectVault(w, r, "notice", fmt.Sprintf("Encrypted and sealed %s into the vault inbox, but your session auto-locked; unlock again to see them.", quantity(count, "file")))
+			return
+		}
+		log.Printf("web: syncing vault inbox after upload: %v", syncErr)
+		s.renderVault(w, r, http.StatusInternalServerError, "Files were encrypted and sealed into the vault inbox, but updating the index failed: "+syncErr.Error(), "", nil, false)
 		return
 	}
-	redirectVault(w, r, "notice", fmt.Sprintf("Encrypted and added %s to the vault.", quantity(count, "file")))
+	if _, _, _, stillUnlocked := s.vaultSessions.get(sid, idleTTL); !stillUnlocked {
+		redirectVault(w, r, "notice", fmt.Sprintf("Encrypted and added %s to the vault, and your session has now auto-locked.", quantity(count, "file")))
+		return
+	}
+	var notice string
+	switch len(folderAlbums) {
+	case 0:
+		notice = fmt.Sprintf("Encrypted and added %s to the vault.", quantity(count, "file"))
+	case 1:
+		notice = fmt.Sprintf("Encrypted and added %s to the vault in 1 folder album.", quantity(count, "file"))
+	default:
+		notice = fmt.Sprintf("Encrypted and added %s to the vault across %s.", quantity(count, "file"), quantity(len(folderAlbums), "folder album"))
+	}
+	redirectVault(w, r, "notice", notice)
 }
 
 func (s *Server) handleVaultItemMeta(w http.ResponseWriter, r *http.Request) {
@@ -1013,20 +1055,31 @@ func (s *Server) handleVaultAuthFailure(guard *vault.Guard, wasLockedOut bool, e
 	}
 }
 
+func rawMultipartFilename(part *multipart.Part) string {
+	_, params, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+	if err != nil {
+		return ""
+	}
+	return params["filename"]
+}
+
 // streamVaultMultipart reads multipart parts via r.MultipartReader() so large uploads stream
 // directly into the vault cipher without ParseMultipartForm buffering them to RAM or /tmp.
-func (s *Server) streamVaultMultipart(r *http.Request, targetDir string, storePart func(src io.Reader, meta vault.BlobMeta, thumb []byte) error) (int, error) {
+func (s *Server) streamVaultMultipart(r *http.Request, targetDir string, storePart func(src io.Reader, meta vault.BlobMeta, thumb []byte) error) (int, []string, error) {
 	if err := s.checkUploadSpace(targetDir); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return 0, errors.New("expected a multipart file upload")
+		return 0, nil, errors.New("expected a multipart file upload")
 	}
 
 	var notes string
 	var tags []string
 	var albumIDs []string
+	var nextRelPath string
+	var folderAlbums []string
+	seenFolderAlbums := make(map[string]bool)
 	var count int
 
 	for {
@@ -1035,7 +1088,7 @@ func (s *Server) streamVaultMultipart(r *http.Request, targetDir string, storePa
 			break
 		}
 		if err != nil {
-			return count, err
+			return count, folderAlbums, err
 		}
 
 		name := part.FormName()
@@ -1043,7 +1096,7 @@ func (s *Server) streamVaultMultipart(r *http.Request, targetDir string, storePa
 			val, readErr := io.ReadAll(io.LimitReader(part, 64<<10))
 			_ = part.Close()
 			if readErr != nil {
-				return count, readErr
+				return count, folderAlbums, readErr
 			}
 			switch name {
 			case "notes":
@@ -1054,16 +1107,39 @@ func (s *Server) streamVaultMultipart(r *http.Request, targetDir string, storePa
 				if aid := strings.TrimSpace(string(val)); aid != "" && !containsString(albumIDs, aid) {
 					albumIDs = append(albumIDs, aid)
 				}
+			case "relative_path":
+				nextRelPath = string(val)
 			}
 			continue
 		}
 
+		relPath := nextRelPath
+		nextRelPath = ""
+		if relPath == "" {
+			relPath = rawMultipartFilename(part)
+		}
+		folderAlbum := vault.AlbumNameForRelPath(relPath)
 		filename := sanitizeUploadFilename(part.FileName())
+		if folderAlbum != "" && (vault.IsOSJunkPath(relPath) || vault.IsOSJunkFile(filename)) {
+			_ = part.Close()
+			continue
+		}
+
+		var albumNames []string
+		if folderAlbum != "" {
+			albumNames = []string{folderAlbum}
+			key := strings.ToLower(folderAlbum)
+			if !seenFolderAlbums[key] {
+				seenFolderAlbums[key] = true
+				folderAlbums = append(folderAlbums, folderAlbum)
+			}
+		}
+
 		var sniff [512]byte
 		n, sniffErr := io.ReadFull(part, sniff[:])
 		if sniffErr != nil && !errors.Is(sniffErr, io.EOF) && !errors.Is(sniffErr, io.ErrUnexpectedEOF) {
 			_ = part.Close()
-			return count, sniffErr
+			return count, folderAlbums, sniffErr
 		}
 		mimeType, kind := vault.ClassifyMedia(filename, sniff[:n])
 
@@ -1078,7 +1154,7 @@ func (s *Server) streamVaultMultipart(r *http.Request, targetDir string, storePa
 			rest, readErr := io.ReadAll(io.LimitReader(part, int64(maxVaultThumbUploadBytes-n+1)))
 			if readErr != nil {
 				_ = part.Close()
-				return count, readErr
+				return count, folderAlbums, readErr
 			}
 			buf = make([]byte, n+len(rest))
 			copy(buf, sniff[:n])
@@ -1098,23 +1174,24 @@ func (s *Server) streamVaultMultipart(r *http.Request, targetDir string, storePa
 		}
 
 		meta := vault.BlobMeta{
-			Filename: filename,
-			MIME:     mimeType,
-			AddedAt:  time.Now().UTC(),
-			Notes:    notes,
-			Tags:     tags,
-			AlbumIDs: albumIDs,
-			Kind:     kind,
+			Filename:   filename,
+			MIME:       mimeType,
+			AddedAt:    time.Now().UTC(),
+			Notes:      notes,
+			Tags:       tags,
+			AlbumIDs:   albumIDs,
+			AlbumNames: albumNames,
+			Kind:       kind,
 		}
 		err = storePart(src, meta, thumb)
 		clear(buf)
 		_ = part.Close()
 		if err != nil {
-			return count, err
+			return count, folderAlbums, err
 		}
 		count++
 	}
-	return count, nil
+	return count, folderAlbums, nil
 }
 
 func isVaultThumbCandidate(mimeType string) bool {

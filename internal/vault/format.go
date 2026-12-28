@@ -60,6 +60,7 @@ type BlobMeta struct {
 	Notes          string    `json:"notes,omitempty"`
 	Tags           []string  `json:"tags,omitempty"`
 	AlbumIDs       []string  `json:"album_ids,omitempty"`
+	AlbumNames     []string  `json:"album_names,omitempty"`
 	Kind           string    `json:"kind"`
 	SourceMediaKey string    `json:"source_media_key,omitempty"`
 }

@@ -2848,6 +2848,41 @@ main:has(.vault-grid) {
   pointer-events: none;
 }
 
+.dropzone-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+}
+
+.dropzone-folder-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  font-size: var(--t-small);
+  font-weight: 500;
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: background var(--ease), border-color var(--ease), color var(--ease), opacity var(--ease);
+}
+
+.dropzone-folder-btn:hover,
+.dropzone-input:focus-visible + .dropzone-folder-btn {
+  background: var(--surface-2);
+  border-color: color-mix(in srgb, var(--ink) 22%, transparent);
+}
+
+.dropzone-busy .dropzone-folder-btn {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
 .dropzone-title {
   font-size: var(--t-body);
   font-weight: 600;
@@ -2865,6 +2900,18 @@ main:has(.vault-grid) {
   padding: 0;
   display: grid;
   gap: var(--s-2);
+  max-height: 22rem;
+  overflow-y: auto;
+}
+
+.dropzone-item-more {
+  padding: 0.45rem 0.65rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--t-small);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
 }
 
 .dropzone-item {

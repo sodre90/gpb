@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,7 +33,7 @@ var stdin = os.Stdin
 const vaultUsage = `usage:
   gpb vault init
   gpb vault status
-  gpb vault add [--notes TEXT] [--tags a,b] <file>...
+  gpb vault add [--notes TEXT] [--tags a,b] [--album NAME] <path>...
   gpb vault move [--keep] [--notes TEXT] [--tags a,b] <media_key|pool_file>...
   gpb vault list [--kind photo|video|file] [--tag TAG]
   gpb vault albums [list|create <name>|rename <id-prefix> <name>|delete <id-prefix>]
@@ -197,12 +198,13 @@ func runVaultAdd(ctx context.Context, args []string) error {
 	flags.SetOutput(stdout)
 	notes := flags.String("notes", "", "optional notes stored encrypted with each item")
 	rawTags := flags.String("tags", "", "comma-separated tags stored encrypted with each item")
+	album := flags.String("album", "", "optional vault album name stored encrypted with each item")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	paths := flags.Args()
 	if len(paths) == 0 {
-		return errors.New("give at least one file to seal into the vault")
+		return errors.New("give at least one file or directory to seal into the vault")
 	}
 
 	cfg, err := config.Load(config.DataDir())
@@ -211,18 +213,173 @@ func runVaultAdd(ctx context.Context, args []string) error {
 	}
 	v, _, _ := engine.VaultFor(cfg)
 	tags := parseCommaTags(*rawTags)
+	var explicitAlbums []string
+	if name := strings.TrimSpace(*album); name != "" {
+		explicitAlbums = []string{name}
+	}
 
-	for _, path := range paths {
-		sealed, err := sealLocalFile(ctx, v, path, *notes, tags)
+	for _, target := range paths {
+		info, err := os.Stat(target)
 		if err != nil {
-			return fmt.Errorf("sealing file: %w", err)
+			return fmt.Errorf("reading target: %w", err)
 		}
-		fmt.Fprintf(stdout, "sealed %s\n", sealed.ID)
+		switch {
+		case info.Mode().IsRegular():
+			sealed, err := sealLocalFile(ctx, v, target, *notes, tags, explicitAlbums)
+			if err != nil {
+				return fmt.Errorf("sealing file: %w", err)
+			}
+			fmt.Fprintf(stdout, "sealed %s\n", sealed.ID)
+		case info.IsDir():
+			if err := sealLocalDirectory(ctx, v, target, *notes, tags, explicitAlbums, cfg.VaultDir(), cfg.VaultDataDir()); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported file type for %q (expected a regular file or directory)", target)
+		}
 	}
 	return nil
 }
 
-func sealLocalFile(ctx context.Context, v *vault.Vault, path, notes string, tags []string) (*vault.SealedItem, error) {
+func combineAlbumNames(explicit []string, extra string) []string {
+	if extra == "" {
+		return slices.Clone(explicit)
+	}
+	out := make([]string, 0, len(explicit)+1)
+	seen := make(map[string]bool, len(explicit)+1)
+	for _, raw := range explicit {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, trimmed)
+		}
+	}
+	extraTrimmed := strings.TrimSpace(extra)
+	if extraTrimmed != "" && !seen[strings.ToLower(extraTrimmed)] {
+		out = append(out, extraTrimmed)
+	}
+	return out
+}
+
+func canonicalDirPath(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
+}
+
+func isWithinDir(path, root string) bool {
+	if root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func sealLocalDirectory(ctx context.Context, v *vault.Vault, target, notes string, tags, explicitAlbums []string, skipDirs ...string) error {
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+	rootName := filepath.Base(absTarget)
+	if rootName == "." || rootName == "/" || rootName == string(filepath.Separator) {
+		rootName = ""
+	}
+	walkRoot, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return err
+	}
+	walkRoot = filepath.Clean(walkRoot)
+
+	var skipRoots []string
+	for _, dir := range skipDirs {
+		if canon := canonicalDirPath(dir); canon != "" {
+			if isWithinDir(walkRoot, canon) {
+				return errors.New("refusing to seal the vault's own directory into itself")
+			}
+			skipRoots = append(skipRoots, canon)
+		}
+	}
+
+	var count int
+	err = filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if vault.IsOSJunkDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			cleanP := filepath.Clean(p)
+			for _, skip := range skipRoots {
+				if cleanP == skip {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if vault.IsOSJunkFile(d.Name()) {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			info, statErr := os.Stat(p)
+			if statErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: skipping broken symlink %q\n", d.Name())
+				return nil
+			}
+			if info.IsDir() || !info.Mode().IsRegular() {
+				return nil
+			}
+		} else if !d.Type().IsRegular() {
+			return nil
+		}
+
+		rel, err := filepath.Rel(walkRoot, p)
+		if err != nil {
+			return err
+		}
+		relPosix := filepath.ToSlash(rel)
+		if rootName != "" {
+			relPosix = rootName + "/" + relPosix
+		}
+		dirAlbum := vault.AlbumNameForRelPath(relPosix)
+		itemAlbums := combineAlbumNames(explicitAlbums, dirAlbum)
+
+		sealed, err := sealLocalFile(ctx, v, p, notes, tags, itemAlbums)
+		if err != nil {
+			return fmt.Errorf("sealing file: %w", err)
+		}
+		fmt.Fprintf(stdout, "sealed %s\n", sealed.ID)
+		count++
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return errors.New("directory contains no files to seal")
+	}
+	return nil
+}
+
+func sealLocalFile(ctx context.Context, v *vault.Vault, path, notes string, tags, albumNames []string) (*vault.SealedItem, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -260,6 +417,7 @@ func sealLocalFile(ctx context.Context, v *vault.Vault, path, notes string, tags
 		AddedAt:    time.Now().UTC(),
 		Notes:      notes,
 		Tags:       tags,
+		AlbumNames: albumNames,
 		Kind:       kind,
 	}
 	return v.Seal(ctx, f, meta, thumb)

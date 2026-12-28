@@ -306,7 +306,7 @@ func (s *Server) handleAPIVaultSeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var sealed []map[string]any
-	count, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
+	count, _, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
 		item, err := v.Seal(r.Context(), src, meta, thumb)
 		if err != nil {
 			return err
@@ -341,18 +341,31 @@ func (s *Server) handleAPIVaultUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.vaultConfig()
-	var added []apiVaultItem
-	count, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
-		entry, err := sess.Add(r.Context(), src, meta, thumb)
+	sid := sessionIDFrom(r)
+	idleTTL := s.vaultAutoLock(cfg)
+	var sealedIDs []string
+	count, _, err := s.streamVaultMultipart(r, cfg.VaultDir(), func(src io.Reader, meta vault.BlobMeta, thumb []byte) error {
+		cur, _, _, active := s.vaultSessions.get(sid, idleTTL)
+		if !active || cur != sess {
+			return vault.ErrLocked
+		}
+		item, err := sess.Seal(r.Context(), src, meta, thumb)
 		if err != nil {
 			return err
 		}
-		added = append(added, apiVaultItemFor(entry))
+		sealedIDs = append(sealedIDs, item.ID)
 		return nil
 	})
 	if err != nil {
+		if count > 0 && !errors.Is(err, vault.ErrLocked) {
+			_, _, _ = sess.SyncInbox()
+		}
 		if errors.Is(err, vault.ErrLocked) {
-			writeAPIError(w, http.StatusConflict, "file was encrypted and sealed into the vault inbox, but your session auto-locked; unlock again to view it")
+			if count == 0 {
+				writeAPIError(w, http.StatusConflict, "vault session locked before any files could be uploaded; unlock again and retry")
+				return
+			}
+			writeAPIError(w, http.StatusConflict, "some files were encrypted and sealed into the vault inbox before your session locked; the remaining files were not uploaded")
 			return
 		}
 		if errors.Is(err, errInsufficientStorage) {
@@ -366,6 +379,35 @@ func (s *Server) handleAPIVaultUpload(w http.ResponseWriter, r *http.Request) {
 	if count == 0 {
 		writeAPIError(w, http.StatusBadRequest, "no files provided")
 		return
+	}
+	if _, _, syncErr := sess.SyncInbox(); syncErr != nil {
+		if errors.Is(syncErr, vault.ErrLocked) {
+			writeAPIError(w, http.StatusConflict, "files were encrypted and sealed into the vault inbox, but your session auto-locked; unlock again to view them")
+			return
+		}
+		log.Printf("web: api syncing vault inbox after upload: %v", syncErr)
+		writeAPIError(w, http.StatusInternalServerError, "could not update vault index")
+		return
+	}
+	entries, listErr := sess.List()
+	if listErr != nil {
+		if errors.Is(listErr, vault.ErrLocked) {
+			writeAPIError(w, http.StatusConflict, "file was encrypted and sealed into the vault inbox, but your session auto-locked; unlock again to view it")
+			return
+		}
+		log.Printf("web: api listing vault items after upload: %v", listErr)
+		writeAPIError(w, http.StatusInternalServerError, "could not list uploaded vault items")
+		return
+	}
+	byID := make(map[string]vault.Entry, len(entries))
+	for _, e := range entries {
+		byID[e.ID] = e
+	}
+	added := make([]apiVaultItem, 0, len(sealedIDs))
+	for _, id := range sealedIDs {
+		if e, found := byID[id]; found {
+			added = append(added, apiVaultItemFor(e))
+		}
 	}
 	writeVaultJSON(w, http.StatusCreated, map[string]any{"items": added})
 }

@@ -7,6 +7,8 @@
     if (e.persisted) window.location.reload();
   });
 
+  let activeUploads = 0;
+
   wireCopyButtons();
   wirePrintButtons();
   wireConfirmForms();
@@ -91,7 +93,109 @@
     return `${val < 10 ? val.toFixed(1) : Math.round(val)} ${units[idx]}`;
   }
 
+  function albumNameForRelPath(relPath) {
+    if (!relPath) return "";
+    const cleaned = String(relPath).replace(/[\x00-\x1f\x7f]/g, "").replace(/\\/g, "/").trim();
+    if (!cleaned || cleaned.startsWith("/") || /^[A-Za-z]:/.test(cleaned)) return "";
+    const parts = cleaned.split("/");
+    if (parts.length < 2) return "";
+    if (parts.some((p) => p.trim() === "..")) return "";
+    const last = parts[parts.length - 1].trim();
+    if (!last || last === "." || last === "..") return "";
+    const dirs = [];
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const seg = parts[i].trim();
+      if (!seg || seg === ".") continue;
+      dirs.push(seg);
+    }
+    if (dirs.length === 0) return "";
+    const joined = dirs.join(" / ");
+    const chars = Array.from(joined);
+    return chars.length > 200 ? chars.slice(0, 200).join("").trim() : joined;
+  }
+
+  function isOSJunkFileName(name) {
+    const norm = String(name || "").replace(/\\/g, "/");
+    const idx = norm.lastIndexOf("/");
+    const base = idx >= 0 ? norm.slice(idx + 1) : norm;
+    if (base.startsWith("._")) return true;
+    const lower = base.toLowerCase();
+    return lower === ".ds_store" || lower === "thumbs.db" || lower === "desktop.ini";
+  }
+
+  function isOSJunkDirName(name) {
+    return String(name || "").toLowerCase() === "__macosx";
+  }
+
+  function isOSJunkPath(relPath, fileName) {
+    const norm = String(relPath || "").replace(/\\/g, "/");
+    const parts = norm.split("/");
+    if (parts.length < 2 || !albumNameForRelPath(relPath)) return false;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      if (isOSJunkDirName(parts[i])) return true;
+    }
+    return isOSJunkFileName(parts[parts.length - 1]) || isOSJunkFileName(fileName);
+  }
+
+  function readAllDirectoryEntries(reader) {
+    return new Promise((resolve, reject) => {
+      const collected = [];
+      function readBatch() {
+        reader.readEntries(
+          (entries) => {
+            if (!entries || entries.length === 0) {
+              resolve(collected);
+              return;
+            }
+            for (const entry of entries) collected.push(entry);
+            readBatch();
+          },
+          (err) => reject(err)
+        );
+      }
+      readBatch();
+    });
+  }
+
+  function readFileEntry(entry) {
+    return new Promise((resolve, reject) => {
+      entry.file(resolve, reject);
+    });
+  }
+
+  async function collectEntryItems(entry, prefix, stats) {
+    if (!entry) return [];
+    if (entry.isDirectory) {
+      if (isOSJunkDirName(entry.name)) return [];
+      const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const children = await readAllDirectoryEntries(entry.createReader());
+      const out = [];
+      for (const child of children) {
+        const nested = await collectEntryItems(child, nextPrefix, stats);
+        for (const item of nested) out.push(item);
+      }
+      return out;
+    }
+    if (entry.isFile) {
+      const full = entry.fullPath ? String(entry.fullPath).replace(/^\/+/, "") : "";
+      const relPath = prefix ? `${prefix}/${entry.name}` : (full.includes("/") ? full : "");
+      let file;
+      try {
+        file = await readFileEntry(entry);
+      } catch {
+        if (stats) stats.unreadable += 1;
+        return [];
+      }
+      if (isOSJunkPath(relPath, file.name)) return [];
+      return [{ file, relativePath: relPath }];
+    }
+    return [];
+  }
+
   function wireDropzones() {
+    const MAX_PREVIEW_ITEMS = 100;
+    const MAX_PREVIEW_THUMBS = 40;
+    const canXHRUpload = typeof XMLHttpRequest !== "undefined" && typeof FormData !== "undefined";
     const objectURLs = new Set();
     window.addEventListener("beforeunload", () => {
       objectURLs.forEach((u) => URL.revokeObjectURL(u));
@@ -100,7 +204,8 @@
 
     document.querySelectorAll("form[data-dropzone-form]").forEach((form) => {
       const zone = form.querySelector("[data-dropzone]");
-      const input = form.querySelector(".dropzone-input");
+      const input = form.querySelector("[data-dropzone-file-input]") || form.querySelector(".dropzone-input");
+      const dirInput = form.querySelector("[data-dropzone-dir-input]");
       const list = form.querySelector("[data-dropzone-list]");
       const meta = form.querySelector("[data-dropzone-meta]");
       const summary = form.querySelector("[data-dropzone-summary]");
@@ -112,9 +217,19 @@
       const submitBtn = form.querySelector("button[type=submit]");
       if (!zone || !input || !list || !meta || !summary) return;
 
+      const mode = zone.dataset.dropzoneMode || "upload";
       let selected = [];
       let fileURLs = [];
       let uploading = false;
+      let scanning = false;
+
+      function setControlsDisabled(disabled) {
+        input.disabled = disabled;
+        if (dirInput) dirInput.disabled = disabled;
+        if (clearBtn) clearBtn.disabled = disabled;
+        if (submitBtn) submitBtn.disabled = disabled;
+        list.querySelectorAll(".dropzone-remove").forEach((btn) => { btn.disabled = disabled; });
+      }
 
       function revokePreviews() {
         fileURLs.forEach((u) => {
@@ -139,16 +254,32 @@
           return;
         }
         let totalBytes = 0;
-        selected.forEach((file, idx) => {
+        let thumbCount = 0;
+        const albumNames = [];
+        const seenAlbums = new Set();
+
+        selected.forEach((item, idx) => {
+          const { file, relativePath } = item;
           totalBytes += file.size || 0;
+          const album = albumNameForRelPath(relativePath);
+          if (album) {
+            const key = album.toLowerCase();
+            if (!seenAlbums.has(key)) {
+              seenAlbums.add(key);
+              albumNames.push(album);
+            }
+          }
+          if (idx >= MAX_PREVIEW_ITEMS) return;
+
           const li = document.createElement("li");
           li.className = "dropzone-item";
 
-          if (file.type && file.type.startsWith("image/")) {
+          if (file.type && file.type.startsWith("image/") && thumbCount < MAX_PREVIEW_THUMBS) {
             const img = document.createElement("img");
             const u = URL.createObjectURL(file);
             fileURLs.push(u);
             objectURLs.add(u);
+            thumbCount += 1;
             img.src = u;
             img.alt = "";
             img.className = "dropzone-thumb";
@@ -157,7 +288,7 @@
             const icon = document.createElement("span");
             icon.className = "dropzone-thumb dropzone-thumb-icon";
             icon.setAttribute("aria-hidden", "true");
-            icon.textContent = file.type && file.type.startsWith("video/") ? "▶" : "DOC";
+            icon.textContent = file.type && file.type.startsWith("video/") ? "▶" : (file.type && file.type.startsWith("image/") ? "IMG" : "DOC");
             li.append(icon);
           }
 
@@ -168,7 +299,7 @@
           name.textContent = file.name;
           const size = document.createElement("span");
           size.className = "small muted";
-          size.textContent = formatBytes(file.size);
+          size.textContent = album ? `${album} · ${formatBytes(file.size)}` : formatBytes(file.size);
           info.append(name, size);
           li.append(info);
 
@@ -177,55 +308,79 @@
           rm.className = "dropzone-remove";
           rm.setAttribute("aria-label", `Remove ${file.name}`);
           rm.textContent = "×";
-          rm.disabled = uploading;
+          rm.disabled = uploading || scanning;
           rm.addEventListener("click", () => {
-            if (uploading) return;
+            if (uploading || scanning) return;
             selected.splice(idx, 1);
-            syncInputFiles();
             renderFiles();
           });
           li.append(rm);
           list.append(li);
         });
 
-        summary.textContent = `${selected.length} ${selected.length === 1 ? "file" : "files"} · ${formatBytes(totalBytes)}`;
+        if (selected.length > MAX_PREVIEW_ITEMS) {
+          const remaining = selected.length - MAX_PREVIEW_ITEMS;
+          const more = document.createElement("li");
+          more.className = "dropzone-item-more";
+          more.textContent = `…and ${remaining} more ${remaining === 1 ? "file" : "files"}`;
+          list.append(more);
+        }
+
+        const parts = [
+          `${selected.length} ${selected.length === 1 ? "file" : "files"}`,
+          formatBytes(totalBytes),
+        ];
+        if (albumNames.length === 1) {
+          parts.push(`album “${albumNames[0]}”${mode === "seal" ? " on unlock" : ""}`);
+        } else if (albumNames.length > 1) {
+          parts.push(`${albumNames.length} folder albums${mode === "seal" ? " on unlock" : ""}`);
+        }
+        summary.textContent = parts.join(" · ");
         list.hidden = false;
         meta.hidden = false;
       }
 
-      function syncInputFiles() {
-        try {
-          const dt = new DataTransfer();
-          selected.forEach((f) => dt.items.add(f));
-          input.files = dt.files;
-        } catch {
-          // Some older browsers forbid assigning input.files; XHR uses selected[] directly.
+      function appendFileList(fileList, isFolderSelection) {
+        if (uploading || scanning || !fileList || fileList.length === 0) return;
+        const incoming = Array.from(fileList);
+        const kept = [];
+        for (const f of incoming) {
+          const relPath = f.webkitRelativePath || "";
+          if (isOSJunkPath(relPath, f.name)) continue;
+          kept.push({ file: f, relativePath: relPath });
         }
-      }
-
-      function addFiles(fileList) {
-        if (uploading || !fileList || fileList.length === 0) return;
+        if (isFolderSelection && kept.length === 0) {
+          showError("That folder did not contain any uploadable files.");
+          return;
+        }
+        if (kept.length === 0) return;
         showError("");
-        for (const f of fileList) {
-          selected.push(f);
-        }
-        syncInputFiles();
+        for (const item of kept) selected.push(item);
         renderFiles();
       }
 
-      input.addEventListener("change", () => {
-        if (input.files && input.files.length > 0) {
-          selected = Array.from(input.files);
-          showError("");
-          renderFiles();
-        }
-      });
+      function handleInputChange(el, isFolderSelection) {
+        el.addEventListener("change", () => {
+          if (el.files && el.files.length > 0) {
+            appendFileList(el.files, isFolderSelection);
+            if (canXHRUpload) {
+              el.value = "";
+            }
+          }
+        });
+      }
+
+      handleInputChange(input, false);
+      if (dirInput) {
+        handleInputChange(dirInput, true);
+      }
 
       if (clearBtn) {
         clearBtn.addEventListener("click", () => {
-          if (uploading) return;
+          if (uploading || scanning) return;
           selected = [];
           input.value = "";
+          if (dirInput) dirInput.value = "";
           showError("");
           renderFiles();
         });
@@ -234,7 +389,7 @@
       ["dragenter", "dragover"].forEach((evt) => {
         zone.addEventListener(evt, (event) => {
           event.preventDefault();
-          if (!uploading) zone.classList.add("dropzone-over");
+          if (!uploading && !scanning) zone.classList.add("dropzone-over");
         });
       });
       ["dragleave", "dragend"].forEach((evt) => {
@@ -244,27 +399,113 @@
           }
         });
       });
-      zone.addEventListener("drop", (event) => {
+      zone.addEventListener("drop", async (event) => {
         event.preventDefault();
         zone.classList.remove("dropzone-over");
-        if (event.dataTransfer && event.dataTransfer.files) {
-          addFiles(event.dataTransfer.files);
+        if (uploading || scanning) return;
+
+        const dt = event.dataTransfer;
+        if (!dt) return;
+
+        // Extract entries synchronously before any await because DataTransferItemList clears.
+        const entries = [];
+        let hadDirectory = false;
+        if (dt.items && dt.items.length > 0) {
+          for (const item of Array.from(dt.items)) {
+            if (item.kind && item.kind !== "file") continue;
+            if (typeof item.webkitGetAsEntry === "function") {
+              const entry = item.webkitGetAsEntry();
+              if (entry) {
+                entries.push(entry);
+                if (entry.isDirectory) hadDirectory = true;
+              }
+            }
+          }
         }
+
+        if (entries.length === 0) {
+          if (dt.files && dt.files.length > 0) {
+            appendFileList(dt.files, false);
+          }
+          return;
+        }
+
+        showError("");
+        scanning = true;
+        zone.classList.add("dropzone-busy");
+        setControlsDisabled(true);
+        if (hadDirectory && progWrap) {
+          progWrap.hidden = false;
+          if (barFill) barFill.style.width = "0%";
+          if (statusEl) statusEl.textContent = "Scanning dropped folder…";
+        }
+        let collected = [];
+        let scanErr = null;
+        const stats = { unreadable: 0 };
+        try {
+          for (const entry of entries) {
+            const nested = await collectEntryItems(entry, "", stats);
+            for (const item of nested) collected.push(item);
+          }
+        } catch (err) {
+          scanErr = err;
+        } finally {
+          scanning = false;
+          zone.classList.remove("dropzone-busy");
+          setControlsDisabled(false);
+          if (!uploading && progWrap) progWrap.hidden = true;
+        }
+
+        if (scanErr && collected.length === 0) {
+          showError("Could not read dropped folder. Try Choose folder instead.");
+          return;
+        }
+        if (collected.length === 0) {
+          if (stats.unreadable > 0) {
+            showError("Could not read files from that folder. Try Choose folder instead.");
+          } else if (hadDirectory) {
+            showError("That folder did not contain any uploadable files.");
+          }
+          return;
+        }
+        for (const item of collected) selected.push(item);
+        if (stats.unreadable > 0) {
+          showError(`Skipped ${stats.unreadable} unreadable ${stats.unreadable === 1 ? "file" : "files"} in that folder.`);
+        }
+        renderFiles();
       });
 
       form.addEventListener("submit", (event) => {
-        if (typeof XMLHttpRequest === "undefined" || typeof FormData === "undefined") return;
+        if (!canXHRUpload) return;
         event.preventDefault();
-        if (uploading) return;
-        const files = selected.length > 0 ? selected : Array.from(input.files || []);
-        if (files.length === 0) {
-          showError("Choose at least one file first.");
+        if (uploading || scanning) return;
+
+        let items = selected;
+        if (items.length === 0) {
+          const fallback = [];
+          for (const f of Array.from(input.files || [])) {
+            fallback.push({ file: f, relativePath: f.webkitRelativePath || "" });
+          }
+          if (dirInput) {
+            for (const f of Array.from(dirInput.files || [])) {
+              const relPath = f.webkitRelativePath || "";
+              if (!isOSJunkPath(relPath, f.name)) {
+                fallback.push({ file: f, relativePath: relPath });
+              }
+            }
+          }
+          items = fallback;
+        }
+        if (items.length === 0) {
+          showError("Choose at least one file or folder first.");
           return;
         }
 
         showError("");
         uploading = true;
+        activeUploads += 1;
         zone.classList.add("dropzone-busy");
+        setControlsDisabled(true);
         if (progWrap) progWrap.hidden = false;
         if (barFill) barFill.style.width = "0%";
         if (statusEl) statusEl.textContent = "Preparing upload…";
@@ -277,8 +518,11 @@
         if (notes) data.append("notes", notes.value);
         if (tags) data.append("tags", tags.value);
         if (albumID && albumID.value) data.append("album_id", albumID.value);
-        for (const f of files) {
-          data.append("files", f, f.name);
+        for (const item of items) {
+          if (item.relativePath) {
+            data.append("relative_path", item.relativePath);
+          }
+          data.append("files", item.file, item.file.name);
         }
 
         const xhr = new XMLHttpRequest();
@@ -300,6 +544,7 @@
           if (statusEl) statusEl.textContent = "Encrypting & sealing into vault…";
         });
         xhr.addEventListener("load", () => {
+          activeUploads = Math.max(0, activeUploads - 1);
           if (xhr.status >= 200 && xhr.status < 300) {
             const dest = xhr.responseURL || "/vault";
             revokePreviews();
@@ -308,6 +553,7 @@
           }
           uploading = false;
           zone.classList.remove("dropzone-busy");
+          setControlsDisabled(false);
           setButtonLoading(submitBtn, false);
           if (progWrap) progWrap.hidden = true;
           let msg = `Upload failed (HTTP ${xhr.status}).`;
@@ -322,8 +568,10 @@
           renderFiles();
         });
         xhr.addEventListener("error", () => {
+          activeUploads = Math.max(0, activeUploads - 1);
           uploading = false;
           zone.classList.remove("dropzone-busy");
+          setControlsDisabled(false);
           setButtonLoading(submitBtn, false);
           if (progWrap) progWrap.hidden = true;
           showError("Network error during upload. Check your connection and try again.");
@@ -341,6 +589,9 @@
     if (!Number.isFinite(remaining) || remaining <= 0) return;
 
     const timer = window.setInterval(() => {
+      if (activeUploads > 0) {
+        return;
+      }
       remaining -= 1;
       if (remaining <= 0) {
         window.clearInterval(timer);
