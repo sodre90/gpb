@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.3 — 2026-12-29
+
+- **The `/vault` list page now stays responsive on large encrypted libraries.** `/vault` paginates
+  media and files at 200 items per page (with a `?page=` / `?fpage=` fallback when JavaScript is
+  off) and moves per-item edit forms and album checkboxes into one shared Edit dialog (plus a
+  no-JS fallback at `/vault/item/{id}/edit`), removing the `items × albums` DOM explosion. With
+  script enabled, the media grid virtualizes like `/photos`: only rows near the viewport are
+  mounted, unfinished off-screen thumbnail loads are parked and cancelled, 200-cell windows arrive
+  on demand from `/vault/cells`, and the lightbox steps smoothly across the entire vault with
+  mouse-wheel, click, pinch and keyboard zoom.
+- **Vault thumbnail serving is now parallel, thumbnail-only and cached in RAM per unlocked
+  session.** `Session.ReadThumbnail` and `Session.OpenBlob` release the session lock before disk
+  I/O and post-quantum HPKE decapsulation, reuse the session's derived `MLKEM1024-P384` private
+  key, look up entries in O(1) without taking `vault.lock` when `index.gpbv` has not changed, and
+  read only the thumbnail box (skipping EOF seeks, footer authentication and metadata JSON
+  decoding). Repeat thumbnail reads hit a bounded 32 MiB RAM-only LRU cache per unlocked session
+  whose slices are explicitly zeroed on eviction, item deletion, index reload pruning and
+  `Session.Lock()`, while keeping `Cache-Control: no-store` in the browser and never writing
+  plaintext thumbnails to disk. Both the web UI and the Android app benefit immediately.
+- **Vault albums now open as dedicated album views on the web and in the Android app.** Opening a
+  vault album shows a focused page titled after the album with a back link, album-scoped upload
+  and redirect targets, rename/delete/download controls, and an independent scroll position on
+  Android (re-tapping the Vault tab returns to the vault root).
+
 ## 0.9.2 — 2026-12-28
 
 - **The Android app now shows active video download cooldowns and lets you resume them.** When
