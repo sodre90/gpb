@@ -241,3 +241,89 @@ func finished(t *testing.T, daemon *Daemon, at time.Time) {
 		t.Fatalf("finishing a run: %v", err)
 	}
 }
+
+func TestDailyScheduleJitterDelaysLaunchDeterministicallyWithoutDoubleRunning(t *testing.T) {
+	daemon := scheduledDaemon(t, "03:30")
+	daemon.scheduleJitter = 15 * time.Minute
+
+	// Pick a day whose offset is at least 2m so both the pre-offset wait and a manual run inside
+	// the jitter window are always exercised deterministically.
+	var day1 time.Time
+	var offset time.Duration
+	for d := range 30 {
+		candidate := time.Date(2026, 8, 1+d, 3, 30, 0, 0, time.Local)
+		if off := daemon.dailyScheduleOffset(candidate); off >= 2*time.Minute {
+			day1, offset = candidate, off
+			break
+		}
+	}
+	if day1.IsZero() {
+		t.Fatal("could not find a day with offset >= 2m")
+	}
+	if offset >= 15*time.Minute {
+		t.Fatalf("offset = %v, want < 15m", offset)
+	}
+	if again := daemon.dailyScheduleOffset(day1); again != offset {
+		t.Fatalf("offset changed across ticks/restarts: %v vs %v", offset, again)
+	}
+
+	// Offsets should vary across calendar days.
+	seen := map[time.Duration]bool{}
+	for d := range 10 {
+		seen[daemon.dailyScheduleOffset(day1.AddDate(0, 0, d))] = true
+	}
+	if len(seen) < 2 {
+		t.Errorf("expected offsets to vary across days, got %v", seen)
+	}
+
+	// Yesterday ran cleanly; today must wait until 03:30 + offset.
+	finished(t, daemon, day1.AddDate(0, 0, -1).Add(5*time.Minute))
+	if _, owed := daemon.backupOwed(day1.Add(offset - time.Second)); owed {
+		t.Error("backup started before today's jittered launch time")
+	}
+	if _, owed := daemon.backupOwed(day1.Add(offset)); !owed {
+		t.Error("backup was not owed at today's jittered launch time")
+	}
+
+	// A manual run strictly between 03:30 and 03:30 + offset suppresses today's scheduled launch.
+	finished(t, daemon, day1.Add(time.Minute))
+	if _, owed := daemon.backupOwed(day1.Add(offset)); owed {
+		t.Error("a manual run after sync_at still triggered the jittered launch minutes later")
+	}
+	if _, owed := daemon.backupOwed(day1.Add(15 * time.Minute)); owed {
+		t.Error("backup ran a second time in the same day after finishing")
+	}
+}
+
+func TestDailyScheduleJitterCrossingMidnightWaitsUntilOffset(t *testing.T) {
+	daemon := scheduledDaemon(t, "23:55")
+	daemon.scheduleJitter = 15 * time.Minute
+
+	// Find a day whose jitter offset pushes 23:55 past midnight (>= 6m).
+	var lateDay time.Time
+	var offset time.Duration
+	for d := range 30 {
+		candidate := time.Date(2026, 8, 1+d, 23, 55, 0, 0, time.Local)
+		if off := daemon.dailyScheduleOffset(candidate); off >= 6*time.Minute {
+			lateDay, offset = candidate, off
+			break
+		}
+	}
+	if lateDay.IsZero() {
+		t.Fatal("could not find a day with offset >= 6m")
+	}
+
+	// Previous day's backup ran cleanly.
+	finished(t, daemon, lateDay.AddDate(0, 0, -1).Add(10*time.Minute))
+
+	// Past midnight (00:00:30), still before 23:55 + offset: must not start early.
+	afterMidnight := lateDay.Add(5*time.Minute + 30*time.Second)
+	if _, owed := daemon.backupOwed(afterMidnight); owed {
+		t.Errorf("backup started at %s before jittered time %s", afterMidnight, lateDay.Add(offset))
+	}
+
+	// Exactly at 23:55 + offset: now owed.
+	if _, owed := daemon.backupOwed(lateDay.Add(offset)); !owed {
+		t.Errorf("backup was not owed at jittered time %s", lateDay.Add(offset))
+	}
+}

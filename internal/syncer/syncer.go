@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -122,10 +123,56 @@ type Syncer struct {
 	poolDir  string
 	tempDir  string
 	options  Options
-	limiter  *rate.Limiter
+	limiter  *jitteredWaiter
 	live     liveCounts
 	inFlight *inFlightBoard
 	batchSeq atomic.Int64
+}
+
+// jitteredWaiter wraps the shared token bucket with up to half an interval of random spread so
+// sustained listings and downloads never tick at metronomic intervals while still staying at or
+// below RequestsPerSecond.
+type jitteredWaiter struct {
+	limiter   *rate.Limiter
+	maxJitter time.Duration
+	randFloat func() float64
+}
+
+func newJitteredWaiter(rps float64, burst int) *jitteredWaiter {
+	var maxJitter time.Duration
+	if rps > 0 {
+		interval := time.Duration(float64(time.Second) / rps)
+		if interval >= 10*time.Millisecond {
+			maxJitter = interval / 2
+		}
+	}
+	return &jitteredWaiter{
+		limiter:   rate.NewLimiter(rate.Limit(rps), burst),
+		maxJitter: maxJitter,
+		randFloat: rand.Float64,
+	}
+}
+
+func (w *jitteredWaiter) Wait(ctx context.Context) error {
+	if err := w.limiter.Wait(ctx); err != nil {
+		return err
+	}
+	if w.maxJitter <= 0 {
+		return nil
+	}
+	extra := time.Duration(w.randFloat() * float64(w.maxJitter))
+	if extra <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(extra)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Progress is a run's tally while it is still running. The durable counts are written once, at
@@ -218,14 +265,14 @@ func New(source Source, db *store.Store, options Options) *Syncer {
 		poolDir:  options.PoolDir,
 		tempDir:  options.TempDir,
 		options:  options,
-		limiter:  rate.NewLimiter(rate.Limit(options.RequestsPerSecond), options.Burst),
+		limiter:  newJitteredWaiter(options.RequestsPerSecond, options.Burst),
 		inFlight: newInFlightBoard(),
 	}
 }
 
-// Limiter is the shared token bucket. The gphotos client waits on it too, so listing and
-// downloading draw from one budget instead of quietly doubling the request rate.
-func (s *Syncer) Limiter() *rate.Limiter {
+// Limiter is the shared jittered token bucket. The gphotos client waits on it too, so listing
+// and downloading draw from one budget instead of quietly doubling the request rate.
+func (s *Syncer) Limiter() gphotos.Waiter {
 	return s.limiter
 }
 

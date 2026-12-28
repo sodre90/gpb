@@ -522,3 +522,57 @@ func TestDownloadRestrictedDoesNotReportAuthRequiredAndFatalVideoErrorNotSwallow
 		t.Fatalf("downloadOneWithGuard returned %v, want ErrProtocolDrift (must not swallow fatal errors)", dlErr)
 	}
 }
+
+func TestVideoPauseAndRequestWaiterApplyBoundedJitter(t *testing.T) {
+	vg := newVideoGuard(Options{VideoPause: 10 * time.Second}, nil)
+	vg.randFloat = func() float64 { return 0.0 }
+	if got := vg.pauseDuration(); got != 10*time.Second {
+		t.Errorf("min pauseDuration = %v, want 10s", got)
+	}
+	vg.randFloat = func() float64 { return 0.5 }
+	if got := vg.pauseDuration(); got != 12500*time.Millisecond {
+		t.Errorf("mid pauseDuration = %v, want 12.5s", got)
+	}
+	vg.randFloat = func() float64 { return 1.0 }
+	if got := vg.pauseDuration(); got != 15*time.Second {
+		t.Errorf("max pauseDuration = %v, want 15s", got)
+	}
+	vg.opts.VideoPause = 0
+	if got := vg.pauseDuration(); got != 0 {
+		t.Errorf("zero VideoPause gave %v, want 0", got)
+	}
+
+	fast := newJitteredWaiter(1000, 10)
+	if fast.maxJitter != 0 {
+		t.Errorf("fast test waiter maxJitter = %v, want 0", fast.maxJitter)
+	}
+
+	slow := newJitteredWaiter(2, 2)
+	if slow.maxJitter != 250*time.Millisecond {
+		t.Fatalf("2 req/s waiter maxJitter = %v, want 250ms", slow.maxJitter)
+	}
+	slow.maxJitter = 40 * time.Millisecond
+	slow.randFloat = func() float64 { return 1.0 }
+	started := time.Now()
+	if err := slow.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait failed: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 30*time.Millisecond {
+		t.Errorf("Wait returned in %v, want >= ~40ms jitter", elapsed)
+	}
+
+	// Cancellation while blocked inside the jitter timer (after limiter.Wait succeeds) must
+	// wake promptly instead of sleeping through maxJitter.
+	longJitter := newJitteredWaiter(2, 2)
+	longJitter.maxJitter = 5 * time.Second
+	longJitter.randFloat = func() float64 { return 1.0 }
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	cancelStart := time.Now()
+	if err := longJitter.Wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Wait cancelled during jitter sleep = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(cancelStart); elapsed > 500*time.Millisecond {
+		t.Errorf("Wait blocked for %v after context deadline during jitter sleep", elapsed)
+	}
+}

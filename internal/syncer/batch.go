@@ -92,12 +92,14 @@ func (s *Syncer) downloadBatch(
 				if vg.isInCooldown() || vg.hitByteCap() {
 					return
 				}
-				if i > 0 && vg.opts.VideoPause > 0 {
-					if err := s.pauseVideo(ctx, vg.opts.VideoPause, vg); err != nil {
-						return
-					}
-					if vg.isInCooldown() || vg.hitByteCap() {
-						return
+				if i > 0 {
+					if pause := vg.pauseDuration(); pause > 0 {
+						if err := s.pauseVideo(ctx, pause, vg); err != nil {
+							return
+						}
+						if vg.isInCooldown() || vg.hitByteCap() {
+							return
+						}
 					}
 				}
 			}

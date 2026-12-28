@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -42,9 +43,10 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 // videoGuard coordinates video pacing, per-run caps, the video-only restriction breaker, and the
 // persistent cooldown independently of photo downloads.
 type videoGuard struct {
-	opts  Options
-	store *store.Store
-	now   func() time.Time
+	opts      Options
+	store     *store.Store
+	now       func() time.Time
+	randFloat func() float64
 
 	mu               sync.Mutex
 	consecutive      int
@@ -67,9 +69,19 @@ func newVideoGuard(opts Options, db *store.Store) *videoGuard {
 		opts:           opts,
 		store:          db,
 		now:            time.Now,
+		randFloat:      rand.Float64,
 		stateChanged:   make(chan struct{}, 1),
 		cooldownClosed: make(chan struct{}),
 	}
+}
+
+// pauseDuration returns VideoPause plus up to 50% random jitter so consecutive video requests do
+// not arrive on an exact clockwork interval while still respecting VideoPause as the floor.
+func (g *videoGuard) pauseDuration() time.Duration {
+	if g.opts.VideoPause <= 0 {
+		return 0
+	}
+	return g.opts.VideoPause + time.Duration(g.randFloat()*0.5*float64(g.opts.VideoPause))
 }
 
 func (g *videoGuard) closeCooldown() {
@@ -194,8 +206,8 @@ func (g *videoGuard) finishVideo() {
 	if g.videosInFlight > 0 {
 		g.videosInFlight--
 	}
-	if g.opts.VideoPause > 0 {
-		g.nextVideoAt = g.now().Add(g.opts.VideoPause)
+	if pause := g.pauseDuration(); pause > 0 {
+		g.nextVideoAt = g.now().Add(pause)
 	}
 	g.mu.Unlock()
 	g.signal()

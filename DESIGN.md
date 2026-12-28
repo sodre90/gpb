@@ -1324,10 +1324,13 @@ since its whole effect is that the page moves to another address.
   certificate is issued for the name people browse to.
 - **Scheduling stays in-process, in the daemon.** A ticker asks, on each tick, whether the
   last window at `sync_at` has gone by unserved; keepalives interleave on their own
-  interval. There is no jitter — a backup that starts at exactly 03:30 every night is one
-  fewer variable when reading a run log, and one account is not a thundering herd. The time
-  is re-read from `config.toml` before every check, so an edit on the settings page applies
-  without a restart. Rationale over a
+  interval. Each day's launch is shifted by a deterministic per-day offset within `[0, 15m)`
+  after `sync_at` (derived from the data directory, password hash, and calendar date so restarts
+  never double-run a day), alongside up to +50% random jitter on `video_pause` and up to half an
+  interval of random spread on the shared request waiter — avoiding exact clockwork periodicity
+  against Google while staying simple to read in run logs. The time
+  is re-read from `config.toml` before every check, and `[limits]` before every pass, so edits
+  on the settings page apply without a restart. Rationale over a
   systemd timer: the scheduler shares state with keepalive, `AUTH_REQUIRED` suppression,
   and the run guard — that is application logic, and ~40 lines of stdlib beats
   coordinating an external timer with a long-lived container. `gpb sync` remains available

@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"log"
 	"os"
@@ -25,16 +27,22 @@ import (
 // instead of waiting out a whole day.
 const scheduleInterval = time.Minute
 
+// defaultScheduleJitter spreads each night's start across a 15-minute window after sync_at so
+// the account does not wake up at the exact same second every night of the year. The offset is
+// derived deterministically per calendar day and install so restarts never double-run a day.
+const defaultScheduleJitter = 15 * time.Minute
+
 const databaseFileName = "state.db"
 
 type Daemon struct {
-	cfg    config.Config
-	auth   *auth.Manager
-	reauth *auth.ReauthStack
-	store  *store.Store
-	runner *Runner
-	web    *web.Server
-	bridge *homeassistant.Bridge
+	cfg            config.Config
+	auth           *auth.Manager
+	reauth         *auth.ReauthStack
+	store          *store.Store
+	runner         *Runner
+	web            *web.Server
+	bridge         *homeassistant.Bridge
+	scheduleJitter time.Duration
 
 	recognition *recognition.Service
 	describer   *recognition.Describer
@@ -71,6 +79,7 @@ func New(cfg config.Config) (*Daemon, error) {
 		reauth:            reauth,
 		store:             db,
 		runner:            NewRunner(cfg, manager, db),
+		scheduleJitter:    defaultScheduleJitter,
 		lastReportedState: auth.StateUnknown,
 	}
 	daemon.runner.notify = daemon.Notify
@@ -177,31 +186,52 @@ func (d *Daemon) backupOwed(now time.Time) (string, bool) {
 	}
 }
 
-// lastScheduledFor is the most recent moment the backup was meant to begin: today's time of day
-// if it has already gone past, and yesterday's if it has not.
+// lastScheduledFor is the most recent window the backup was meant to serve: today's base
+// sync_at once today's jittered launch time has passed, and yesterday's before then. Comparing
+// against the unjittered base keeps a manual run after sync_at from triggering a second pass
+// minutes later, while the deterministic daily offset prevents double-runs across restarts.
 func (d *Daemon) lastScheduledFor(now time.Time) time.Time {
-	at, err := d.scheduledTimeOfDay()
+	cfg := d.reloadedConfig()
+	at, err := cfg.SyncTime()
 	if err != nil {
 		log.Printf("daemon: the configured backup time is unusable, so nothing is scheduled: %v", err)
 		return time.Time{}
 	}
 
-	today := time.Date(now.Year(), now.Month(), now.Day(), at.Hour(), at.Minute(), 0, 0, now.Location())
-	if today.After(now) {
-		return today.AddDate(0, 0, -1)
+	for daysAgo := range 2 {
+		window := time.Date(now.Year(), now.Month(), now.Day()-daysAgo, at.Hour(), at.Minute(), 0, 0, now.Location())
+		if !window.Add(d.dailyScheduleOffsetWithSalt(window, cfg.Web.PasswordHash)).After(now) {
+			return window
+		}
 	}
-	return today
+	return time.Date(now.Year(), now.Month(), now.Day()-2, at.Hour(), at.Minute(), 0, 0, now.Location())
+}
+
+func (d *Daemon) dailyScheduleOffset(day time.Time) time.Duration {
+	return d.dailyScheduleOffsetWithSalt(day, d.reloadedConfig().Web.PasswordHash)
+}
+
+func (d *Daemon) dailyScheduleOffsetWithSalt(day time.Time, salt string) time.Duration {
+	if d.scheduleJitter <= 0 {
+		return 0
+	}
+	sum := sha256.Sum256([]byte(d.cfg.DataDir() + "\x00" + salt + "\x00" + day.Format("2006-01-02")))
+	return time.Duration(binary.BigEndian.Uint64(sum[:8]) % uint64(d.scheduleJitter))
 }
 
 // scheduledTimeOfDay re-reads the config so that a backup time changed on the settings page takes
 // effect without restarting the daemon, the way the web password already does.
 func (d *Daemon) scheduledTimeOfDay() (time.Time, error) {
+	return d.reloadedConfig().SyncTime()
+}
+
+func (d *Daemon) reloadedConfig() config.Config {
 	cfg, err := config.Load(d.cfg.DataDir())
 	if err != nil {
 		log.Printf("daemon: re-reading the config for the backup time: %v", err)
-		return d.cfg.SyncTime()
+		return d.cfg
 	}
-	return cfg.SyncTime()
+	return cfg
 }
 
 func (d *Daemon) keepalive(ctx context.Context) {
