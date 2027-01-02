@@ -51,34 +51,39 @@ type vaultView struct {
 	ItemCount        int
 	Warnings         []string
 
-	Query         string
-	Kind          string
-	Tag           string
-	AlbumID       string
-	ActiveAlbum   *vaultAlbumView
-	Albums        []vaultAlbumView
-	AvailableTag  []string
-	MediaCells    []vaultMediaCellData
-	MediaTotal    int
-	MediaPage     int
-	MediaPages    int
-	MediaPrevPage int
-	MediaNextPage int
-	MediaTimeline timeline
-	Files         []vaultItemView
-	FileTotal     int
-	FilePage      int
-	FilePages     int
-	FilePrevPage  int
-	FileNextPage  int
-	EditItem      *vaultItemView
+	Query          string
+	Kind           string
+	Tag            string
+	FavouritesOnly bool
+	AlbumID        string
+	ActiveAlbum    *vaultAlbumView
+	Albums         []vaultAlbumView
+	AvailableTag   []string
+	MediaCells     []vaultMediaCellData
+	MediaTotal     int
+	MediaPage      int
+	MediaPages     int
+	MediaPrevPage  int
+	MediaNextPage  int
+	MediaTimeline  timeline
+	Files          []vaultItemView
+	FileTotal      int
+	FilePage       int
+	FilePages      int
+	FilePrevPage   int
+	FileNextPage   int
+	EditItem       *vaultItemView
 
 	VerifyReport *vaultVerifyView
 }
 
 type vaultMediaCellData struct {
-	Item        vaultItemView
-	ReturnAlbum string
+	Item             vaultItemView
+	ReturnAlbum      string
+	ReturnKind       string
+	ReturnQuery      string
+	ReturnTag        string
+	ReturnFavourites bool
 }
 
 type vaultMediaCellsFragment struct {
@@ -107,6 +112,9 @@ func (v vaultView) pageLink(mediaPage, filePage int) string {
 	if v.Tag != "" {
 		vals.Set("tag", v.Tag)
 	}
+	if v.FavouritesOnly {
+		vals.Set("favourites", onlyFavourites)
+	}
 	if mediaPage > 1 {
 		vals.Set("page", strconv.Itoa(mediaPage))
 	}
@@ -128,22 +136,23 @@ type vaultAlbumView struct {
 }
 
 type vaultItemView struct {
-	ID         string
-	Filename   string
-	MIME       string
-	Kind       string
-	SizeLabel  string
-	AddedLabel string
-	DateLabel  string
-	Notes      string
+	ID          string
+	Filename    string
+	MIME        string
+	Kind        string
+	SizeLabel   string
+	AddedLabel  string
+	DateLabel   string
+	Notes       string
 	Tags        []string
 	TagsCSV     string
 	AlbumIDs    []string
 	AlbumIDsCSV string
 	HasThumb    bool
-	IsPhoto    bool
-	IsVideo    bool
-	FromLib    bool
+	IsPhoto     bool
+	IsVideo     bool
+	FromLib     bool
+	Favourite   bool
 }
 
 type vaultVerifyView struct {
@@ -394,6 +403,7 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 	view.Query = strings.TrimSpace(r.URL.Query().Get("q"))
 	view.Kind = normalizeVaultKindFilter(r.URL.Query().Get("kind"))
 	view.Tag = strings.TrimSpace(r.URL.Query().Get("tag"))
+	view.FavouritesOnly = r.URL.Query().Get("favourites") == onlyFavourites
 	view.AlbumID = strings.TrimSpace(r.URL.Query().Get("album"))
 
 	vaultAlbums, albumsErr := sess.ListAlbums()
@@ -434,7 +444,7 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 	}
 
 	if view.AlbumID == "" || view.ActiveAlbum != nil {
-		filteredMedia, filteredFiles := filterVaultMediaAndFiles(entries, view.AlbumID, view.Query, view.Kind, view.Tag)
+		filteredMedia, filteredFiles := filterVaultMediaAndFiles(entries, view.AlbumID, view.Query, view.Kind, view.Tag, view.FavouritesOnly)
 
 		mediaTotal := len(filteredMedia)
 		mediaPages := pagesFor(mediaTotal)
@@ -449,7 +459,7 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 		view.MediaNextPage = min(mediaPages, mediaPage+1)
 
 		if mediaTotal > 0 {
-			tl, tlErr := timelineFor(vaultCellsURL(view.AlbumID, view.Query, view.Kind, view.Tag), vaultMediaMonths(filteredMedia), mediaTotal, mediaPage)
+			tl, tlErr := timelineFor(vaultCellsURL(view.AlbumID, view.Query, view.Kind, view.Tag, view.FavouritesOnly), vaultMediaMonths(filteredMedia), mediaTotal, mediaPage)
 			if tlErr != nil {
 				log.Printf("web: building vault timeline metadata: %v", tlErr)
 			} else {
@@ -464,8 +474,12 @@ func (s *Server) renderVault(w http.ResponseWriter, r *http.Request, code int, p
 		view.MediaCells = make([]vaultMediaCellData, 0, mediaEnd-mediaStart)
 		for _, e := range filteredMedia[mediaStart:mediaEnd] {
 			view.MediaCells = append(view.MediaCells, vaultMediaCellData{
-				Item:        vaultItemViewFor(e),
-				ReturnAlbum: returnAlbum,
+				Item:             vaultItemViewFor(e),
+				ReturnAlbum:      returnAlbum,
+				ReturnKind:       view.Kind,
+				ReturnQuery:      view.Query,
+				ReturnTag:        view.Tag,
+				ReturnFavourites: view.FavouritesOnly,
 			})
 		}
 
@@ -512,6 +526,7 @@ func (s *Server) handleVaultCells(w http.ResponseWriter, r *http.Request) {
 	kind := normalizeVaultKindFilter(r.URL.Query().Get("kind"))
 	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 	albumID := strings.TrimSpace(r.URL.Query().Get("album"))
+	favouritesOnly := r.URL.Query().Get("favourites") == onlyFavourites
 
 	returnAlbum := ""
 	if albumID != "" {
@@ -553,14 +568,18 @@ func (s *Server) handleVaultCells(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filteredMedia, _ := filterVaultMediaAndFiles(entries, albumID, q, kind, tag)
+	filteredMedia, _ := filterVaultMediaAndFiles(entries, albumID, q, kind, tag, favouritesOnly)
 	start := min(offset, len(filteredMedia))
 	end := min(start+limit, len(filteredMedia))
 	fragment := vaultMediaCellsFragment{Cells: make([]vaultMediaCellData, 0, end-start)}
 	for _, e := range filteredMedia[start:end] {
 		fragment.Cells = append(fragment.Cells, vaultMediaCellData{
-			Item:        vaultItemViewFor(e),
-			ReturnAlbum: returnAlbum,
+			Item:             vaultItemViewFor(e),
+			ReturnAlbum:      returnAlbum,
+			ReturnKind:       kind,
+			ReturnQuery:      q,
+			ReturnTag:        tag,
+			ReturnFavourites: favouritesOnly,
 		})
 	}
 	writeFragment(w, "vault", "vault-media-cells", fragment)
@@ -1090,6 +1109,53 @@ func (s *Server) handleVaultItemMeta(w http.ResponseWriter, r *http.Request) {
 	redirectVaultWithAlbum(w, r, sess, strings.TrimSpace(r.FormValue("return_album")), "notice", "Item details updated.")
 }
 
+// handleVaultItemFavourite stars or unstars one encrypted item. The state wanted is posted
+// rather than an instruction to flip, like every other star in the app.
+func (s *Server) handleVaultItemFavourite(w http.ResponseWriter, r *http.Request) {
+	setVaultNoStoreHeaders(w)
+	if !s.requireVaultTransport(w, r) {
+		return
+	}
+	cfg := s.vaultConfig()
+	sess, _, _, unlocked := s.vaultSessions.get(sessionIDFrom(r), s.vaultAutoLock(cfg))
+	if !unlocked {
+		s.renderVault(w, r, http.StatusForbidden, "Unlock the vault before starring items.", "", nil, false)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderVault(w, r, http.StatusBadRequest, "The form could not be read.", "", nil, false)
+		return
+	}
+
+	id := r.PathValue("id")
+	wanted := r.FormValue("favourite") == wantFavourite
+	if err := sess.UpdateMeta(id, func(e *vault.Entry) {
+		e.Favourite = wanted
+	}); err != nil {
+		if errors.Is(err, vault.ErrItemNotFound) || errors.Is(err, vault.ErrInvalidID) {
+			if savingInPlace(r) {
+				writeVaultJSON(w, http.StatusNotFound, map[string]string{"error": "vault item not found"})
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		log.Printf("web: starring vault item %s: %v", id, err)
+		if savingInPlace(r) {
+			writeVaultJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not update vault item"})
+			return
+		}
+		s.renderVault(w, r, http.StatusInternalServerError, "The item could not be updated: "+err.Error(), "", nil, false)
+		return
+	}
+
+	if savingInPlace(r) {
+		writeVaultJSON(w, http.StatusOK, map[string]bool{"favourite": wanted})
+		return
+	}
+	s.redirectVaultWithFilters(w, r, sess, "notice", favouriteItemNotice(wanted))
+}
+
 func (s *Server) handleVaultAlbumCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireVaultTransport(w, r) {
 		return
@@ -1552,7 +1618,10 @@ func collectVaultTags(entries []vault.Entry) []string {
 	return out
 }
 
-func matchesVaultFilter(e vault.Entry, q, kind, tag string) bool {
+func matchesVaultFilter(e vault.Entry, q, kind, tag string, favouritesOnly bool) bool {
+	if favouritesOnly && !e.Favourite {
+		return false
+	}
 	if kind != "all" && kind != "" && e.Kind != kind {
 		return false
 	}
@@ -1628,12 +1697,12 @@ func sortVaultMedia(entries []vault.Entry) {
 	})
 }
 
-func filterVaultMediaAndFiles(entries []vault.Entry, albumID, query, kind, tag string) (media, files []vault.Entry) {
+func filterVaultMediaAndFiles(entries []vault.Entry, albumID, query, kind, tag string, favouritesOnly bool) (media, files []vault.Entry) {
 	for _, e := range entries {
 		if albumID != "" && !containsString(e.AlbumIDs, albumID) {
 			continue
 		}
-		if !matchesVaultFilter(e, query, kind, tag) {
+		if !matchesVaultFilter(e, query, kind, tag, favouritesOnly) {
 			continue
 		}
 		if e.Kind == vault.KindPhoto || e.Kind == vault.KindVideo {
@@ -1664,7 +1733,7 @@ func vaultMediaMonths(media []vault.Entry) []store.MonthCount {
 	return months
 }
 
-func vaultCellsURL(albumID, query, kind, tag string) string {
+func vaultCellsURL(albumID, query, kind, tag string, favouritesOnly bool) string {
 	vals := url.Values{}
 	if albumID != "" {
 		vals.Set("album", albumID)
@@ -1677,6 +1746,9 @@ func vaultCellsURL(albumID, query, kind, tag string) string {
 	}
 	if tag != "" {
 		vals.Set("tag", tag)
+	}
+	if favouritesOnly {
+		vals.Set("favourites", onlyFavourites)
 	}
 	if encoded := vals.Encode(); encoded != "" {
 		return "/vault/cells?" + encoded
@@ -1703,6 +1775,7 @@ func vaultItemViewFor(e vault.Entry) vaultItemView {
 		IsPhoto:     e.Kind == vault.KindPhoto,
 		IsVideo:     e.Kind == vault.KindVideo,
 		FromLib:     e.SourceMediaKey != "",
+		Favourite:   e.Favourite,
 	}
 }
 
@@ -1740,6 +1813,39 @@ func redirectVaultWithAlbum(w http.ResponseWriter, r *http.Request, sess *vault.
 		}
 	}
 	redirectVault(w, r, kind, message)
+}
+
+// redirectVaultWithFilters returns to the vault keeping the validated album and the filters the
+// cell was rendered under. The album must still exist; everything else is passed through the
+// query parser as it was.
+func (s *Server) redirectVaultWithFilters(w http.ResponseWriter, r *http.Request, sess *vault.Session, kind, message string) {
+	setVaultNoStoreHeaders(w)
+	vals := url.Values{kind: {message}}
+
+	returnAlbum := strings.TrimSpace(r.FormValue("return_album"))
+	if returnAlbum != "" && sess != nil {
+		if albums, err := sess.ListAlbums(); err == nil {
+			for _, a := range albums {
+				if a.ID == returnAlbum {
+					vals.Set("album", a.ID)
+					break
+				}
+			}
+		}
+	}
+	if q := strings.TrimSpace(r.FormValue("return_q")); q != "" {
+		vals.Set("q", q)
+	}
+	if k := normalizeVaultKindFilter(r.FormValue("return_kind")); k != "all" {
+		vals.Set("kind", k)
+	}
+	if tag := strings.TrimSpace(r.FormValue("return_tag")); tag != "" {
+		vals.Set("tag", tag)
+	}
+	if r.FormValue("return_favourites") == onlyFavourites {
+		vals.Set("favourites", onlyFavourites)
+	}
+	http.Redirect(w, r, "/vault?"+vals.Encode(), http.StatusSeeOther)
 }
 
 func writeVaultJSON(w http.ResponseWriter, code int, payload any) {

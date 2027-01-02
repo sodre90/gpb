@@ -549,10 +549,16 @@ const albumStatsSource = `FROM album_items ai
 // AlbumStats summarises one album, for the pages that show one. Reading a single row out of
 // AlbumStatsByID would group over every album's items to answer a question about one.
 func (s *Store) AlbumStats(albumID string) (AlbumStats, error) {
+	return s.AlbumStatsFiltered(albumID, false)
+}
+
+// AlbumStatsFiltered is AlbumStats restricted to starred items when favouritesOnly is set.
+func (s *Store) AlbumStatsFiltered(albumID string, favouritesOnly bool) (AlbumStats, error) {
 	var album AlbumStats
 	err := s.db.QueryRow(`SELECT `+albumStatsCounts+` `+albumStatsSource+`
-		WHERE ai.album_id = ?`, albumID).Scan(&album.Known, &album.Done, &album.Pending,
-		&album.Failed, &album.Missing, &album.NeedsReview, &album.Picked)
+		WHERE ai.album_id = ? AND (? = 0 OR mi.is_favourite = 1)`, albumID, favouritesOnly).Scan(
+		&album.Known, &album.Done, &album.Pending, &album.Failed, &album.Missing,
+		&album.NeedsReview, &album.Picked)
 	if err != nil {
 		return AlbumStats{}, fmt.Errorf("summarising album %s: %w", albumID, err)
 	}

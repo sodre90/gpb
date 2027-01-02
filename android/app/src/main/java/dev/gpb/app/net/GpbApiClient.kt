@@ -6,6 +6,7 @@ import dev.gpb.app.data.AlbumItemsResponse
 import dev.gpb.app.data.AlbumsResponse
 import dev.gpb.app.data.ApiAlbum
 import dev.gpb.app.data.ApiErrorResponse
+import dev.gpb.app.data.ApiItem
 import dev.gpb.app.data.ApiPerson
 import dev.gpb.app.data.ApiVaultAlbum
 import dev.gpb.app.data.ApiVaultItem
@@ -18,6 +19,7 @@ import dev.gpb.app.data.LoginResponse
 import dev.gpb.app.data.MergePeopleRequest
 import dev.gpb.app.data.OkResponse
 import dev.gpb.app.data.PatchAlbumRequest
+import dev.gpb.app.data.PatchItemRequest
 import dev.gpb.app.data.PatchPersonRequest
 import dev.gpb.app.data.PatchVaultItemRequest
 import dev.gpb.app.data.PeopleResponse
@@ -385,13 +387,26 @@ class GpbApiClient(
     suspend fun albumItems(
         albumId: String,
         offset: Int = 0,
-        limit: Int = 60
+        limit: Int = 60,
+        favouritesOnly: Boolean = false
     ): AlbumItemsResponse {
         val url = buildUrl(
             listOf("api", "v1", "albums", albumId, "items"),
-            mapOf("offset" to offset.toString(), "limit" to limit.toString())
+            mapOf(
+                "offset" to offset.toString(),
+                "limit" to limit.toString(),
+                "favourites" to if (favouritesOnly) "only" else null
+            )
         )
         val req = Request.Builder().url(url).get().build()
+        return executeJson(req)
+    }
+
+    suspend fun patchItem(mediaKey: String, favourite: Boolean): ApiItem {
+        val req = Request.Builder()
+            .url(buildUrl(listOf("api", "v1", "items", mediaKey)))
+            .patch(jsonBody(PatchItemRequest(favourite)))
+            .build()
         return executeJson(req)
     }
 
@@ -545,7 +560,8 @@ class GpbApiClient(
         query: String = "",
         kind: String = "all",
         tag: String = "",
-        albumId: String = ""
+        albumId: String = "",
+        favouritesOnly: Boolean = false
     ): VaultItemsResponse {
         val url = buildUrl(
             listOf("api", "v1", "vault", "items"),
@@ -553,7 +569,8 @@ class GpbApiClient(
                 "q" to query.trim().ifEmpty { null },
                 "kind" to kind.takeIf { it.isNotBlank() && it != "all" },
                 "tag" to tag.trim().ifEmpty { null },
-                "album_id" to albumId.trim().ifEmpty { null }
+                "album_id" to albumId.trim().ifEmpty { null },
+                "favourites" to if (favouritesOnly) "only" else null
             )
         )
         val req = Request.Builder().url(url).get().build()
@@ -564,11 +581,12 @@ class GpbApiClient(
         itemId: String,
         notes: String? = null,
         tags: List<String>? = null,
-        albumIds: List<String>? = null
+        albumIds: List<String>? = null,
+        favourite: Boolean? = null
     ): ApiVaultItem {
         val req = Request.Builder()
             .url(buildUrl(listOf("api", "v1", "vault", "items", itemId)))
-            .patch(jsonBody(PatchVaultItemRequest(notes = notes, tags = tags, albumIds = albumIds)))
+            .patch(jsonBody(PatchVaultItemRequest(notes = notes, tags = tags, albumIds = albumIds, favourite = favourite)))
             .build()
         return executeJson(req)
     }

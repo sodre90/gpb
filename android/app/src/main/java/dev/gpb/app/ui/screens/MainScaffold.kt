@@ -235,6 +235,9 @@ fun MainScaffold(
             onDelete = { viewModel.deleteLocalAlbum(state.activeAlbum.id) {} },
             onRemoveItem = { key -> viewModel.removeItemFromLocalAlbum(state.activeAlbum.id, key) },
             onToggleFavourite = { viewModel.toggleAlbumFavourite(state.activeAlbum) },
+            favouritesOnly = state.albumFavouritesOnly,
+            onToggleFavouritesOnly = { viewModel.setAlbumFavouritesOnly(it) },
+            onToggleItemFavourite = { viewModel.toggleAlbumItemFavourite(it) },
             onSetSyncMode = { mode -> viewModel.setAlbumSyncMode(state.activeAlbum.id, mode) }
         )
         return
@@ -334,6 +337,7 @@ fun MainScaffold(
                     items = state.vaultItems,
                     albums = state.vaultAlbums,
                     kindFilter = state.vaultKindFilter,
+                    favouritesOnly = state.vaultFavouritesOnly,
                     query = state.vaultQuery,
                     selectedAlbumId = state.vaultSelectedAlbumId,
                     warnings = state.vaultWarnings,
@@ -348,6 +352,8 @@ fun MainScaffold(
                     onRecoverVault = { key, p, c, done -> viewModel.recoverVault(key, p, c, done) },
                     onLockVault = { viewModel.lockVault() },
                     onKindFilterChange = { viewModel.setVaultKindFilter(it) },
+                    onToggleFavouritesOnly = { viewModel.setVaultFavouritesOnly(it) },
+                    onToggleItemFavourite = { viewModel.toggleVaultItemFavourite(it) },
                     onQueryChange = { viewModel.setVaultQuery(it) },
                     onSelectAlbum = { viewModel.selectVaultAlbum(it) },
                     onCreateAlbum = { viewModel.createVaultAlbum(it) },

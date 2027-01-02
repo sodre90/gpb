@@ -42,6 +42,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -513,7 +515,9 @@ fun PhotoGridCell(
     selected: Boolean,
     selectionMode: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    favourite: Boolean = false,
+    onToggleFavourite: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     Box(
@@ -576,12 +580,32 @@ fun PhotoGridCell(
                 contentDescription = "Not backed up yet",
                 tint = Color.White.copy(alpha = 0.85f),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(if (onToggleFavourite != null) Alignment.TopStart else Alignment.TopEnd)
                     .padding(5.dp)
                     .size(16.dp)
                     .background(Color.Black.copy(alpha = 0.5f), CircleShape)
                     .padding(2.dp)
             )
+        }
+
+        if (onToggleFavourite != null) {
+            IconButton(
+                onClick = onToggleFavourite,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(32.dp)
+            ) {
+                Icon(
+                    imageVector = if (favourite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = if (favourite) "Unfavourite" else "Favourite",
+                    tint = if (favourite) Color(0xFFF59E0B) else Color.White,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                        .padding(2.dp)
+                )
+            }
         }
 
         if (selectionMode) {

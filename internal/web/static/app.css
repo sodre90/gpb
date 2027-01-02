@@ -2456,8 +2456,41 @@ main:has(.vault-grid.timeline) {
   opacity: 1;
 }
 
+.grid-star {
+  position: absolute;
+  top: calc(var(--thumb-size) - var(--s-1));
+  left: var(--s-1);
+  translate: 0 -100%;
+  padding: 0 var(--s-2);
+  font-size: var(--t-small);
+  line-height: 1.6;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(11, 14, 20, 0.62);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  box-shadow: none;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.grid-star:hover {
+  background: rgba(11, 14, 20, 0.85);
+}
+
+.grid-star[aria-pressed="true"] {
+  opacity: 1;
+  color: light-dark(#f59e0b, #fbbf24);
+}
+
+.grid-cell:hover .grid-star,
+.grid-cell .grid-star:focus-visible {
+  opacity: 1;
+}
+
 @media (hover: none), (pointer: coarse) {
-  .grid-expand {
+  .grid-expand,
+  .grid-star {
     opacity: 0.92;
     min-width: 44px;
     min-height: 44px;
@@ -3318,6 +3351,25 @@ main:has(.vault-grid) {
 
 .vault-cell-actions form {
   margin: 0;
+}
+
+.vault-star {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: var(--t-body);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.vault-star:hover {
+  color: var(--accent);
+}
+
+.vault-star[aria-pressed="true"] {
+  color: light-dark(#f59e0b, #fbbf24);
 }
 
 .vault-item-edit summary {

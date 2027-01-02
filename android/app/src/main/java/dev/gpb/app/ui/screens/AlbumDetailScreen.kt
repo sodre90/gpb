@@ -94,6 +94,9 @@ fun AlbumDetailScreen(
     onDelete: () -> Unit,
     onRemoveItem: (mediaKey: String) -> Unit,
     onToggleFavourite: () -> Unit,
+    favouritesOnly: Boolean,
+    onToggleFavouritesOnly: (Boolean) -> Unit,
+    onToggleItemFavourite: (ApiItem) -> Unit,
     onSetSyncMode: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -271,6 +274,12 @@ fun AlbumDetailScreen(
                         }
                     }
 
+                    FilterChip(
+                        selected = favouritesOnly,
+                        onClick = { onToggleFavouritesOnly(!favouritesOnly) },
+                        label = { Text("★ Favourites") }
+                    )
+
                     if (!album.isLocal) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
@@ -316,7 +325,11 @@ fun AlbumDetailScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (album.isLocal) "No items yet. Tap Upload to add photos or videos." else "No items listed in this album yet.",
+                            text = when {
+                                favouritesOnly -> "No favourites in this album yet."
+                                album.isLocal -> "No items yet. Tap Upload to add photos or videos."
+                                else -> "No items listed in this album yet."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -336,13 +349,15 @@ fun AlbumDetailScreen(
                                 if (album.isLocal) {
                                     selectedKeyForRemove = item.mediaKey
                                 }
-                            }
+                            },
+                            favourite = item.favourite,
+                            onToggleFavourite = { onToggleItemFavourite(item) }
                         )
                         if (album.isLocal) {
                             IconButton(
                                 onClick = { selectedKeyForRemove = item.mediaKey },
                                 modifier = Modifier
-                                    .align(Alignment.TopEnd)
+                                    .align(Alignment.TopStart)
                                     .size(28.dp)
                             ) {
                                 Icon(

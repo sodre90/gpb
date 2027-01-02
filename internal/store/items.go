@@ -39,6 +39,7 @@ type MediaItem struct {
 	NeedsReview  bool
 	ThumbnailURL string
 	IsVideo      bool
+	Favourite    bool
 }
 
 // UpsertItem records an item seen in a listing, without disturbing anything the download
@@ -335,6 +336,17 @@ func (s *Store) SetItemState(mediaKey string, state State) error {
 	return requireOneRow(result, "media item", mediaKey)
 }
 
+// SetItemFavourite records the user's own mark on one photo or video. A re-listing leaves it
+// alone, like an album's star: Google has no opinion about it.
+func (s *Store) SetItemFavourite(mediaKey string, favourite bool) error {
+	result, err := s.db.Exec(`UPDATE media_items SET is_favourite = ? WHERE media_key = ?`,
+		favourite, mediaKey)
+	if err != nil {
+		return fmt.Errorf("setting an item favourite: %w", err)
+	}
+	return requireOneRow(result, "media item", mediaKey)
+}
+
 // MarkDownloaded records a finished file and clears the failure history: the item succeeded,
 // so an earlier transient error must not count against a future retry.
 func (s *Store) MarkDownloaded(item MediaItem, at time.Time) error {
@@ -601,7 +613,7 @@ func (s *Store) Counts() (map[State]int, error) {
 
 const itemColumns = `media_key, filename, captured_at, size_bytes, sha256, state,
 	fail_count, last_error, local_path, first_seen_at, downloaded_at,
-	missing_since, needs_review, thumbnail_url, is_video`
+	missing_since, needs_review, thumbnail_url, is_video, is_favourite`
 
 func (s *Store) queryItems(query string, args ...any) ([]MediaItem, error) {
 	rows, err := s.db.Query(query, args...)
@@ -620,7 +632,7 @@ func (s *Store) queryItems(query string, args ...any) ([]MediaItem, error) {
 		if err := rows.Scan(&item.MediaKey, &item.Filename, &capturedAt, &size,
 			&sha, &item.State, &item.FailCount, &lastError, &localPath, &firstSeen,
 			&downloadedAt, &missingSince, &item.NeedsReview, &thumbnailURL,
-			&item.IsVideo); err != nil {
+			&item.IsVideo, &item.Favourite); err != nil {
 			return nil, fmt.Errorf("scanning a media item: %w", err)
 		}
 

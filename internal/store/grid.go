@@ -8,11 +8,17 @@ import (
 // AlbumPage is one screen of an album, oldest capture first so paging through matches the
 // order the photos were taken rather than the order Google happened to return them.
 func (s *Store) AlbumPage(albumID string, offset, limit int) ([]MediaItem, error) {
+	return s.AlbumPageFiltered(albumID, false, offset, limit)
+}
+
+// AlbumPageFiltered is AlbumPage restricted to the user's starred items when favouritesOnly is set.
+func (s *Store) AlbumPageFiltered(albumID string, favouritesOnly bool, offset, limit int) ([]MediaItem, error) {
 	return s.queryItems(`
 		SELECT `+itemColumns+` FROM media_items
 		WHERE media_key IN (SELECT media_key FROM album_items WHERE album_id = ?)
+		  AND (? = 0 OR is_favourite = 1)
 		ORDER BY captured_at, media_key
-		LIMIT ? OFFSET ?`, albumID, limit, offset)
+		LIMIT ? OFFSET ?`, albumID, favouritesOnly, limit, offset)
 }
 
 // EveryItemPage is one screen of the whole account, newest capture first. It answers the
@@ -50,10 +56,16 @@ func (s *Store) EveryItemMonths(where Where) ([]MonthCount, error) {
 
 // AlbumMonths is one album folded the same way, oldest first, to match AlbumPage.
 func (s *Store) AlbumMonths(albumID string) ([]MonthCount, error) {
+	return s.AlbumMonthsFiltered(albumID, false)
+}
+
+// AlbumMonthsFiltered is AlbumMonths restricted to starred items when favouritesOnly is set.
+func (s *Store) AlbumMonthsFiltered(albumID string, favouritesOnly bool) ([]MonthCount, error) {
 	return s.queryMonths(`
 		SELECT `+captureMonth+` AS month, COUNT(*) FROM media_items
 		WHERE media_key IN (SELECT media_key FROM album_items WHERE album_id = ?)
-		GROUP BY month ORDER BY month`, albumID)
+		  AND (? = 0 OR is_favourite = 1)
+		GROUP BY month ORDER BY month`, albumID, favouritesOnly)
 }
 
 // captureMonth folds a capture time to its local-time month. Local because the captions are
@@ -91,10 +103,28 @@ func (s *Store) EveryItemCount(where Where) (int, error) {
 }
 
 func (s *Store) AlbumItemCount(albumID string) (int, error) {
+	return s.AlbumItemCountFiltered(albumID, false)
+}
+
+// AlbumItemCountFiltered counts one album's items, restricted to starred ones when
+// favouritesOnly is set. The joined query matches what AlbumPageFiltered can show.
+func (s *Store) AlbumItemCountFiltered(albumID string, favouritesOnly bool) (int, error) {
+	if !favouritesOnly {
+		var count int
+		err := s.db.QueryRow(`SELECT COUNT(*) FROM album_items WHERE album_id = ?`, albumID).Scan(&count)
+		if err != nil {
+			return 0, fmt.Errorf("counting album items: %w", err)
+		}
+		return count, nil
+	}
+
 	var count int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM album_items WHERE album_id = ?`, albumID).Scan(&count)
+	err := s.db.QueryRow(`
+		SELECT COUNT(*) FROM album_items ai
+		JOIN media_items mi ON mi.media_key = ai.media_key
+		WHERE ai.album_id = ? AND mi.is_favourite = 1`, albumID).Scan(&count)
 	if err != nil {
-		return 0, fmt.Errorf("counting album items: %w", err)
+		return 0, fmt.Errorf("counting favourite album items: %w", err)
 	}
 	return count, nil
 }
@@ -103,10 +133,18 @@ func (s *Store) AlbumItemCount(albumID string) (int, error) {
 // per-item column so the grid can render a page without a join per row, and so the caller
 // can answer "is this picked" for items the page does not show.
 func (s *Store) SelectionIn(albumID string) (map[string]bool, error) {
+	return s.SelectionInFiltered(albumID, false)
+}
+
+// SelectionInFiltered is SelectionIn restricted to the starred items when favouritesOnly is
+// set, so a filtered grid's picked count matches what it is showing.
+func (s *Store) SelectionInFiltered(albumID string, favouritesOnly bool) (map[string]bool, error) {
 	rows, err := s.db.Query(`
 		SELECT ai.media_key FROM album_items ai
 		JOIN media_selection ms ON ms.media_key = ai.media_key
-		WHERE ai.album_id = ? AND ms.selected = 1`, albumID)
+		JOIN media_items mi ON mi.media_key = ai.media_key
+		WHERE ai.album_id = ? AND ms.selected = 1
+		  AND (? = 0 OR mi.is_favourite = 1)`, albumID, favouritesOnly)
 	if err != nil {
 		return nil, fmt.Errorf("reading the album selection: %w", err)
 	}
@@ -162,10 +200,17 @@ func (s *Store) SetSelection(mediaKeys []string, selected bool) error {
 // Undated items sort first in an ascending grid, and a comparison against NULL would drop them
 // from any range that spans them, so the date is read as the empty string, which sorts the same.
 func (s *Store) SelectRange(albumID, fromKey, toKey string, selected bool) error {
+	return s.SelectRangeFiltered(albumID, fromKey, toKey, false, selected)
+}
+
+// SelectRangeFiltered is SelectRange restricted to the starred items when favouritesOnly is
+// set, so a shift-click range under the Favourites filter cannot reach hidden photos.
+func (s *Store) SelectRangeFiltered(albumID, fromKey, toKey string, favouritesOnly, selected bool) error {
 	_, err := s.db.Exec(`
 		INSERT INTO media_selection (media_key, selected)
 		SELECT media_key, ? FROM media_items
 		WHERE media_key IN (SELECT media_key FROM album_items WHERE album_id = ?)
+		  AND (? = 0 OR is_favourite = 1)
 		  AND (`+gridPlace+`) >= (
 				SELECT `+gridPlace+` FROM media_items WHERE media_key IN (?, ?)
 				ORDER BY 1, 2 LIMIT 1)
@@ -173,7 +218,7 @@ func (s *Store) SelectRange(albumID, fromKey, toKey string, selected bool) error
 				SELECT `+gridPlace+` FROM media_items WHERE media_key IN (?, ?)
 				ORDER BY 1 DESC, 2 DESC LIMIT 1)
 		ON CONFLICT(media_key) DO UPDATE SET selected = excluded.selected`,
-		selected, albumID, fromKey, toKey, fromKey, toKey)
+		selected, albumID, favouritesOnly, fromKey, toKey, fromKey, toKey)
 	if err != nil {
 		return fmt.Errorf("selecting a range of the album: %w", err)
 	}
@@ -187,11 +232,19 @@ const gridPlace = `COALESCE(captured_at, ''), media_key`
 // SelectWholeAlbum runs "select all" server-side. On a ten-thousand-item album the browser
 // has loaded 200 keys and must never need the rest just to tick a box.
 func (s *Store) SelectWholeAlbum(albumID string, selected bool) error {
+	return s.SelectWholeAlbumFiltered(albumID, false, selected)
+}
+
+// SelectWholeAlbumFiltered is SelectWholeAlbum restricted to the starred items when
+// favouritesOnly is set.
+func (s *Store) SelectWholeAlbumFiltered(albumID string, favouritesOnly, selected bool) error {
 	_, err := s.db.Exec(`
 		INSERT INTO media_selection (media_key, selected)
-		SELECT media_key, ? FROM album_items WHERE album_id = ?
+		SELECT ai.media_key, ? FROM album_items ai
+		JOIN media_items mi ON mi.media_key = ai.media_key
+		WHERE ai.album_id = ? AND (? = 0 OR mi.is_favourite = 1)
 		ON CONFLICT(media_key) DO UPDATE SET selected = excluded.selected`,
-		selected, albumID)
+		selected, albumID, favouritesOnly)
 	if err != nil {
 		return fmt.Errorf("selecting the whole album: %w", err)
 	}

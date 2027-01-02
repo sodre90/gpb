@@ -58,6 +58,7 @@
     grid.addEventListener("click", (event) => {
       const cell = event.target.closest(".grid-cell[data-key]");
       if (!cell) return;
+      if (event.target.closest("[data-star]")) return;
       if (picking && !event.target.closest("[data-open]")) return;
 
       event.preventDefault();

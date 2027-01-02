@@ -22,6 +22,12 @@
   {{/* Outside the label on purpose: inside it, opening a photo would also tick it. */}}
   <button type="button" class="grid-expand" data-open hidden
           aria-label="Look at {{if .Cell.Filename}}{{.Cell.Filename}}{{else}}the photo{{end}} from {{.Cell.CapturedAt}}">⤢</button>
+  {{if .FavouriteURL}}
+  <button type="submit" class="grid-star" data-star formaction="{{.FavouriteURL}}" name="favourite"
+          value="{{if .Cell.Favourite}}no{{else}}yes{{end}}"
+          aria-pressed="{{if .Cell.Favourite}}true{{else}}false{{end}}"
+          aria-label="{{if .Cell.Favourite}}Unfavourite{{else}}Favourite{{end}} {{if .Cell.Filename}}{{.Cell.Filename}}{{else}}the photo{{end}}">{{if .Cell.Favourite}}★{{else}}☆{{end}}</button>
+  {{end}}
 </figure>
 {{end}}
 

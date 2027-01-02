@@ -522,6 +522,8 @@ func TestWhatDecidesAnAutomaticListing(t *testing.T) {
 		{"an album nobody has listed", unlisted, auth.StateOK, true},
 		{"an album already listed", listed, auth.StateOK, false},
 		{"an album Google says is empty", albumView{}, auth.StateOK, false},
+		{"a filtered album already listed with no favourites", albumView{FavouritesOnly: true, Total: 0, AllTotal: 12, UpstreamTotal: 40}, auth.StateOK, false},
+		{"a filtered album nobody has listed", albumView{FavouritesOnly: true, Total: 0, AllTotal: 0, UpstreamTotal: 40}, auth.StateOK, true},
 		{"an album being listed right now", albumView{UpstreamTotal: 40, Running: true}, auth.StateOK, false},
 		{"a session that needs re-authentication", unlisted, auth.StateAuthRequired, false},
 		{"a session nobody has warmed up yet", unlisted, auth.StateUnknown, true},

@@ -33,6 +33,7 @@ type apiVaultItem struct {
 	ThumbURL       string   `json:"thumb_url,omitempty"`
 	FileURL        string   `json:"file_url"`
 	DownloadURL    string   `json:"download_url"`
+	Favourite      bool     `json:"favourite"`
 }
 
 type apiVaultAlbum struct {
@@ -59,6 +60,7 @@ func apiVaultItemFor(e vault.Entry) apiVaultItem {
 		SourceMediaKey: e.SourceMediaKey,
 		FileURL:        "/vault/file/" + id,
 		DownloadURL:    "/vault/file/" + id + "?download=1",
+		Favourite:      e.Favourite,
 	}
 	if !e.CapturedAt.IsZero() {
 		out.CapturedAt = e.CapturedAt.UTC().Format(time.RFC3339)
@@ -445,13 +447,14 @@ func (s *Server) handleAPIVaultItems(w http.ResponseWriter, r *http.Request) {
 	kind := normalizeVaultKindFilter(r.URL.Query().Get("kind"))
 	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 	albumID := strings.TrimSpace(r.URL.Query().Get("album_id"))
+	favouritesOnly := r.URL.Query().Get("favourites") == onlyFavourites
 
 	filtered := make([]apiVaultItem, 0, len(entries))
 	for _, e := range entries {
 		if albumID != "" && !containsString(e.AlbumIDs, albumID) {
 			continue
 		}
-		if !matchesVaultFilter(e, q, kind, tag) {
+		if !matchesVaultFilter(e, q, kind, tag, favouritesOnly) {
 			continue
 		}
 		filtered = append(filtered, apiVaultItemFor(e))
@@ -469,9 +472,10 @@ func (s *Server) handleAPIVaultItemPatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		Notes    *string   `json:"notes"`
-		Tags     *[]string `json:"tags"`
-		AlbumIDs *[]string `json:"album_ids"`
+		Notes     *string   `json:"notes"`
+		Tags      *[]string `json:"tags"`
+		AlbumIDs  *[]string `json:"album_ids"`
+		Favourite *bool     `json:"favourite"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "malformed JSON request")
@@ -487,6 +491,9 @@ func (s *Server) handleAPIVaultItemPatch(w http.ResponseWriter, r *http.Request)
 		}
 		if req.AlbumIDs != nil {
 			e.AlbumIDs = *req.AlbumIDs
+		}
+		if req.Favourite != nil {
+			e.Favourite = *req.Favourite
 		}
 	}); err != nil {
 		if errors.Is(err, vault.ErrItemNotFound) || errors.Is(err, vault.ErrInvalidID) {

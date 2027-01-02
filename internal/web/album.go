@@ -33,23 +33,28 @@ type albumView struct {
 	// Total counts the items this store knows about; UpstreamTotal is how many Google said the
 	// album holds when it was last listed. They differ until the album has been walked, which
 	// is what tells the page whether an empty grid means "not looked yet" or "really empty".
-	Total         int
-	UpstreamTotal int
-	Kind          store.AlbumKind
-	IsLocal       bool
-	Owner         string
-	OwnedByMe     bool
-	Picked        int
-	BackedUp      int
-	Page          int
-	Pages         int
-	PrevPage      int
-	NextPage      int
-	Picking       bool
-	Activity      string
-	Running       bool
-	Timeline      timeline
-	VaultReady    bool
+	Total int
+	// AllTotal counts the album without the favourites filter, so a filtered grid with nothing
+	// in it does not look like an album nobody has walked yet.
+	AllTotal       int
+	AllBackedUp    int
+	FavouritesOnly bool
+	UpstreamTotal  int
+	Kind           store.AlbumKind
+	IsLocal        bool
+	Owner          string
+	OwnedByMe      bool
+	Picked         int
+	BackedUp       int
+	Page           int
+	Pages          int
+	PrevPage       int
+	NextPage       int
+	Picking        bool
+	Activity       string
+	Running        bool
+	Timeline       timeline
+	VaultReady     bool
 }
 
 type itemCell struct {
@@ -64,6 +69,9 @@ type itemCell struct {
 	Downloaded bool
 	Review     bool
 	Size       string
+	Favourite  bool
+	// FavouriteURL is empty outside an album grid, so only album cells draw a star.
+	FavouriteURL string
 }
 
 // gridCell is a cell and the name of the form field it posts under. The same cell appears in
@@ -71,16 +79,21 @@ type itemCell struct {
 // field differently; everything else about the cell is identical, and is written once. An empty
 // field means the grid decides nothing — the photo page only shows — so no checkbox is drawn.
 type gridCell struct {
-	Cell  itemCell
-	Field string
+	Cell         itemCell
+	Field        string
+	FavouriteURL string
 }
 
-func (c itemCell) In(field string) gridCell { return gridCell{Cell: c, Field: field} }
+func (c itemCell) In(field string) gridCell {
+	return gridCell{Cell: c, Field: field, FavouriteURL: c.FavouriteURL}
+}
 
-func (c itemCell) Shown() gridCell { return gridCell{Cell: c} }
+func (c itemCell) Shown() gridCell {
+	return gridCell{Cell: c, FavouriteURL: c.FavouriteURL}
+}
 
 func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
-	view, err := s.albumView(r.PathValue("id"), pageNumber(r))
+	view, err := s.albumView(r.PathValue("id"), pageNumber(r), favouritesOnly(r))
 	if err != nil {
 		log.Printf("web: building the item grid: %v", err)
 		http.Error(w, "that album is unavailable", http.StatusNotFound)
@@ -124,19 +137,27 @@ func (s *Server) listOnFirstView(view albumView) bool {
 // not an optimisation: without it every album the user clicked through would launch a warmup
 // that was always going to fail, and none of the grids would fill anyway.
 func shouldListOnFirstView(view albumView, state auth.State) bool {
+	known := view.Total
+	if view.FavouritesOnly {
+		known = view.AllTotal
+	}
 	return view.Kind != store.AlbumLocal &&
-		view.Total == 0 &&
+		known == 0 &&
 		view.UpstreamTotal > 0 &&
 		!view.Running &&
 		state != auth.StateAuthRequired
 }
 
-func (s *Server) albumView(albumID string, page int) (albumView, error) {
+func (s *Server) albumView(albumID string, page int, favouritesOnly bool) (albumView, error) {
 	album, err := s.store.Album(albumID)
 	if err != nil {
 		return albumView{}, err
 	}
-	total, err := s.store.AlbumItemCount(albumID)
+	allTotal, err := s.store.AlbumItemCount(albumID)
+	if err != nil {
+		return albumView{}, err
+	}
+	total, err := s.store.AlbumItemCountFiltered(albumID, favouritesOnly)
 	if err != nil {
 		return albumView{}, err
 	}
@@ -144,30 +165,42 @@ func (s *Server) albumView(albumID string, page int) (albumView, error) {
 	pages := pagesFor(total)
 	page = min(max(page, 1), pages)
 
-	items, err := s.store.AlbumPage(albumID, (page-1)*pageSize, pageSize)
+	items, err := s.store.AlbumPageFiltered(albumID, favouritesOnly, (page-1)*pageSize, pageSize)
 	if err != nil {
 		return albumView{}, err
 	}
-	picked, err := s.store.SelectionIn(albumID)
+	picked, err := s.store.SelectionInFiltered(albumID, favouritesOnly)
 	if err != nil {
 		return albumView{}, err
 	}
-	stats, err := s.store.AlbumStats(albumID)
+	stats, err := s.store.AlbumStatsFiltered(albumID, favouritesOnly)
 	if err != nil {
 		return albumView{}, err
 	}
-	months, err := s.store.AlbumMonths(albumID)
+	allStats := stats
+	if favouritesOnly {
+		allStats, err = s.store.AlbumStats(albumID)
+		if err != nil {
+			return albumView{}, err
+		}
+	}
+	months, err := s.store.AlbumMonthsFiltered(albumID, favouritesOnly)
 	if err != nil {
 		return albumView{}, err
 	}
-	timeline, err := timelineFor("/album/"+url.PathEscape(albumID)+"/cells", months, total, page)
+	cellsURL := "/album/" + url.PathEscape(albumID) + "/cells"
+	if favouritesOnly {
+		cellsURL += "?favourites=" + onlyFavourites
+	}
+	timeline, err := timelineFor(cellsURL, months, total, page)
 	if err != nil {
 		return albumView{}, err
 	}
 
 	view := albumView{
 		ID: album.ID, Title: album.Title, Mode: album.SyncMode,
-		Total: total, UpstreamTotal: album.ItemCount, Kind: album.Kind,
+		Total: total, AllTotal: allTotal, AllBackedUp: allStats.Done, FavouritesOnly: favouritesOnly,
+		UpstreamTotal: album.ItemCount, Kind: album.Kind,
 		IsLocal: album.Kind == store.AlbumLocal,
 		Owner:   album.OwnerName, OwnedByMe: album.OwnerIsAccount,
 		Picked: len(picked), BackedUp: stats.Done, Page: page, Pages: pages,
@@ -179,7 +212,9 @@ func (s *Server) albumView(albumID string, page int) (albumView, error) {
 	}
 	view.Running = view.Activity != ""
 	for _, item := range items {
-		view.Items = append(view.Items, cellFor(item, picked[item.MediaKey]))
+		cell := cellFor(item, picked[item.MediaKey])
+		cell.FavouriteURL = albumItemFavouriteURL(albumID, item.MediaKey)
+		view.Items = append(view.Items, cell)
 	}
 	return view, nil
 }
@@ -197,6 +232,7 @@ func cellFor(item store.MediaItem, picked bool) itemCell {
 		Downloaded: item.LocalPath != "",
 		Review:     item.AwaitsReview(),
 		Size:       humanBytes(item.SizeBytes),
+		Favourite:  item.Favourite,
 	}
 }
 
@@ -237,19 +273,20 @@ func (s *Server) handlePicks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.applyPicks(albumID, request); err != nil {
+	favouritesOnly := favouritesOnly(r)
+	if err := s.applyPicks(albumID, request, favouritesOnly); err != nil {
 		log.Printf("web: applying picks: %v", err)
 		http.Error(w, "the selection could not be saved", http.StatusInternalServerError)
 		return
 	}
 
-	picked, err := s.store.SelectionIn(albumID)
+	picked, err := s.store.SelectionInFiltered(albumID, favouritesOnly)
 	if err != nil {
 		log.Printf("web: re-reading the selection: %v", err)
 		http.Error(w, "the selection could not be read back", http.StatusInternalServerError)
 		return
 	}
-	total, err := s.store.AlbumItemCount(albumID)
+	total, err := s.store.AlbumItemCountFiltered(albumID, favouritesOnly)
 	if err != nil {
 		log.Printf("web: counting album items: %v", err)
 		http.Error(w, "the selection could not be read back", http.StatusInternalServerError)
@@ -328,12 +365,12 @@ func (s *Server) pickedOnThePage(albumID string, shown, ticked []string) (picked
 // applyPicks refuses keys that do not belong to the album being viewed. The browser sends
 // keys it rendered, but a request is not evidence of what was rendered, and marking items in
 // an album the user was not looking at would be a silent surprise at the next sync.
-func (s *Server) applyPicks(albumID string, request pickRequest) error {
+func (s *Server) applyPicks(albumID string, request pickRequest, favouritesOnly bool) error {
 	if request.Scope == "album" {
-		return s.store.SelectWholeAlbum(albumID, request.Selected)
+		return s.store.SelectWholeAlbumFiltered(albumID, favouritesOnly, request.Selected)
 	}
 	if request.Range != nil {
-		return s.store.SelectRange(albumID, request.Range.From, request.Range.To, request.Selected)
+		return s.store.SelectRangeFiltered(albumID, request.Range.From, request.Range.To, favouritesOnly, request.Selected)
 	}
 	if len(request.MediaKeys) > maxKeysPerRequest {
 		return fmt.Errorf("a picks request carried %d keys", len(request.MediaKeys))
@@ -358,7 +395,7 @@ func (s *Server) handleAlbumModeFromGrid(w http.ResponseWriter, r *http.Request)
 
 	if err := s.store.SetAlbumSyncMode(albumID, mode); err != nil {
 		if errors.Is(err, store.ErrLocalAlbumSyncMode) {
-			view, viewErr := s.albumView(albumID, pageNumber(r))
+			view, viewErr := s.albumView(albumID, pageNumber(r), favouritesOnly(r))
 			if viewErr != nil {
 				http.Error(w, "local albums cannot change Google sync mode", http.StatusBadRequest)
 				return
@@ -461,13 +498,73 @@ func (s *Server) handleLocalAlbumRemoveItem(w http.ResponseWriter, r *http.Reque
 	s.backToGrid(w, r, "notice", "Item removed from this local album.")
 }
 
+// handleAlbumItemFavourite stars or unstars one photo or video inside an album. Like the album
+// star it posts the state wanted rather than an instruction to flip, so two clicks racing each
+// other agree on an answer.
+func (s *Server) handleAlbumItemFavourite(w http.ResponseWriter, r *http.Request) {
+	albumID := r.PathValue("id")
+	mediaKey := r.PathValue("key")
+	wanted := r.FormValue("favourite") == wantFavourite
+	inPlace := savingInPlace(r)
+
+	if _, err := s.store.Album(albumID); err != nil {
+		http.Error(w, "that album is unavailable", http.StatusNotFound)
+		return
+	}
+	belonging, err := s.store.MediaKeysIn(albumID, []string{mediaKey})
+	if err != nil {
+		log.Printf("web: checking item %s in album %s: %v", mediaKey, albumID, err)
+		http.Error(w, "that item could not be updated", http.StatusInternalServerError)
+		return
+	}
+	if len(belonging) != 1 {
+		http.Error(w, "that item is not in this album", http.StatusNotFound)
+		return
+	}
+	if err := s.store.SetItemFavourite(mediaKey, wanted); err != nil {
+		log.Printf("web: starring item %s in album %s: %v", mediaKey, albumID, err)
+		if inPlace {
+			http.Error(w, "that item could not be updated", http.StatusNotFound)
+			return
+		}
+		s.backToGrid(w, r, "error", "That item could not be updated.")
+		return
+	}
+
+	if inPlace {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]bool{"favourite": wanted})
+		return
+	}
+	s.backToGrid(w, r, "notice", favouriteItemNotice(wanted))
+}
+
+func favouriteItemNotice(favourite bool) string {
+	if favourite {
+		return "Item starred."
+	}
+	return "Item is no longer a favourite."
+}
+
+func favouritesOnly(r *http.Request) bool {
+	return r.FormValue("favourites") == onlyFavourites
+}
+
+func albumItemFavouriteURL(albumID, mediaKey string) string {
+	return "/album/" + url.PathEscape(albumID) + "/item/" + url.PathEscape(mediaKey) + "/favourite"
+}
+
 func (s *Server) backToGrid(w http.ResponseWriter, r *http.Request, kind, message string) {
-	http.Redirect(w, r, albumURL(r.PathValue("id"), pageNumber(r))+
+	http.Redirect(w, r, albumURL(r.PathValue("id"), pageNumber(r), favouritesOnly(r))+
 		"&"+kind+"="+url.QueryEscape(message), http.StatusSeeOther)
 }
 
-func albumURL(albumID string, page int) string {
-	return "/album/" + url.PathEscape(albumID) + "?page=" + strconv.Itoa(page)
+func albumURL(albumID string, page int, favouritesOnly bool) string {
+	link := "/album/" + url.PathEscape(albumID) + "?page=" + strconv.Itoa(page)
+	if favouritesOnly {
+		link += "&favourites=" + onlyFavourites
+	}
+	return link
 }
 
 // pagesFor never answers zero: an empty grid is still one page, and a pager that says

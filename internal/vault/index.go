@@ -43,6 +43,7 @@ type Entry struct {
 	Kind           string    `json:"kind"`
 	HasThumb       bool      `json:"has_thumb"`
 	SourceMediaKey string    `json:"source_media_key,omitempty"`
+	Favourite      bool      `json:"favourite,omitempty"`
 }
 
 type Index struct {

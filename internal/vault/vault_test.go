@@ -1352,3 +1352,73 @@ func TestAlbumNamesAutoCreatedReusedMergedAndBatched(t *testing.T) {
 		t.Fatalf("expected shared Batch / A ID and second Batch / B ID, got e3=%v e4=%v", e3.AlbumIDs, e4.AlbumIDs)
 	}
 }
+
+func TestFavouriteSurvivesUpdateMetaAndIndexRoundTrip(t *testing.T) {
+	v, _, _ := testVault(t)
+	s, err := v.Unlock("correct-horse-battery-staple")
+	if err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	item, err := s.Add(context.Background(), bytes.NewReader([]byte("photo-bytes")), BlobMeta{
+		Filename: "photo.jpg", MIME: "image/jpeg", Kind: KindPhoto,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if err := s.UpdateMeta(item.ID, func(e *Entry) { e.Favourite = true }); err != nil {
+		t.Fatalf("UpdateMeta favourite: %v", err)
+	}
+	got, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatalf("Get after starring: %v", err)
+	}
+	if !got.Favourite {
+		t.Fatal("UpdateMeta did not record the favourite")
+	}
+	if err := s.UpdateMeta(item.ID, func(e *Entry) { e.Notes = "kept" }); err != nil {
+		t.Fatalf("UpdateMeta notes: %v", err)
+	}
+	got, err = s.Get(item.ID)
+	if err != nil {
+		t.Fatalf("Get after notes: %v", err)
+	}
+	if !got.Favourite || got.Notes != "kept" {
+		t.Fatalf("updating notes lost the star or the note: %+v", got)
+	}
+
+	s.Lock()
+	reopened, err := v.Unlock("correct-horse-battery-staple")
+	if err != nil {
+		t.Fatalf("Unlock reopened vault: %v", err)
+	}
+	defer reopened.Lock()
+	persisted, err := reopened.Get(item.ID)
+	if err != nil {
+		t.Fatalf("Get after reopening: %v", err)
+	}
+	if !persisted.Favourite {
+		t.Fatal("the favourite did not survive saving and reloading the index")
+	}
+
+	starredJSON, err := json.Marshal(Entry{ID: "x", Kind: KindPhoto, Favourite: true})
+	if err != nil {
+		t.Fatalf("marshalling starred entry: %v", err)
+	}
+	if !strings.Contains(string(starredJSON), `"favourite":true`) {
+		t.Errorf("a starred entry marshalled as %s", starredJSON)
+	}
+	plainJSON, err := json.Marshal(Entry{ID: "x", Kind: KindPhoto})
+	if err != nil {
+		t.Fatalf("marshalling plain entry: %v", err)
+	}
+	if strings.Contains(string(plainJSON), `"favourite"`) {
+		t.Errorf("an unstarred entry carried the favourite field: %s", plainJSON)
+	}
+	var legacy Entry
+	if err := json.Unmarshal([]byte(`{"id":"x","kind":"photo"}`), &legacy); err != nil {
+		t.Fatalf("unmarshalling a legacy entry: %v", err)
+	}
+	if legacy.Favourite {
+		t.Fatal("a legacy entry without a favourite field read as starred")
+	}
+}

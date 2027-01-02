@@ -95,13 +95,13 @@ func (s *Server) handleAlbumCells(w http.ResponseWriter, r *http.Request) {
 	}
 
 	offset, limit := cellsWindow(r)
-	items, err := s.store.AlbumPage(albumID, offset, limit)
+	items, err := s.store.AlbumPageFiltered(albumID, favouritesOnly(r), offset, limit)
 	if err != nil {
 		log.Printf("web: reading a window of an album grid: %v", err)
 		http.Error(w, "that album is unavailable", http.StatusInternalServerError)
 		return
 	}
-	picked, err := s.store.SelectionIn(albumID)
+	picked, err := s.store.SelectionInFiltered(albumID, favouritesOnly(r))
 	if err != nil {
 		log.Printf("web: reading an album's selection: %v", err)
 		http.Error(w, "that album is unavailable", http.StatusInternalServerError)
@@ -111,6 +111,7 @@ func (s *Server) handleAlbumCells(w http.ResponseWriter, r *http.Request) {
 	fragment := cellsFragment{Cells: make([]gridCell, 0, len(items))}
 	for _, item := range items {
 		cell := cellFor(item, picked[item.MediaKey])
+		cell.FavouriteURL = albumItemFavouriteURL(albumID, item.MediaKey)
 		if album.SyncMode == store.SyncPicked {
 			fragment.Cells = append(fragment.Cells, cell.In("pick"))
 		} else {

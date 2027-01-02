@@ -312,7 +312,7 @@ func (s *Server) handleLiveAlbumsNow(w http.ResponseWriter, r *http.Request) {
 // for a listing when it finds an album nobody has opened before; a fragment that did the same
 // would start a fresh walk every time the socket said the last one had moved.
 func (s *Server) handleLiveAlbumListing(w http.ResponseWriter, r *http.Request) {
-	view, err := s.albumView(r.PathValue("id"), 1)
+	view, err := s.albumView(r.PathValue("id"), 1, favouritesOnly(r))
 	if err != nil {
 		log.Printf("web: building the item grid: %v", err)
 		http.Error(w, "that album is unavailable", http.StatusNotFound)

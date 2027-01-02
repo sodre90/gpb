@@ -109,6 +109,7 @@ data class UiState(
     val albumItemsNextOffset: Int = 0,
     val albumItemsLoading: Boolean = false,
     val albumItemsLoadingMore: Boolean = false,
+    val albumFavouritesOnly: Boolean = false,
 
     // Vault
     val vaultStatus: VaultStatusResponse? = null,
@@ -121,6 +122,7 @@ data class UiState(
     val vaultKindFilter: String = "all",
     val vaultQuery: String = "",
     val vaultSelectedAlbumId: String? = null,
+    val vaultFavouritesOnly: Boolean = false,
     val vaultWarnings: List<String> = emptyList(),
     val recoveryKeyToShow: String? = null,
 
@@ -675,6 +677,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     s.copy(
                         activeAlbum = if (s.activeAlbum?.id == albumId) null else s.activeAlbum,
                         albumItems = if (s.activeAlbum?.id == albumId) emptyList() else s.albumItems,
+                        albumFavouritesOnly = if (s.activeAlbum?.id == albumId) false else s.albumFavouritesOnly,
                         albums = s.albums.filterNot { it.id == albumId },
                         localAlbums = s.localAlbums.filterNot { it.id == albumId }
                     )
@@ -729,7 +732,8 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                 albumItems = emptyList(),
                 albumItemsTotal = album.itemCount,
                 albumItemsHasMore = false,
-                albumItemsNextOffset = 0
+                albumItemsNextOffset = 0,
+                albumFavouritesOnly = false
             )
         }
         loadAlbumItems(album.id, reset = true)
@@ -745,8 +749,40 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                 albumItems = emptyList(),
                 albumItemsTotal = 0,
                 albumItemsHasMore = false,
-                albumItemsNextOffset = 0
+                albumItemsNextOffset = 0,
+                albumFavouritesOnly = false
             )
+        }
+    }
+
+    fun setAlbumFavouritesOnly(only: Boolean) {
+        _state.update { it.copy(albumFavouritesOnly = only) }
+        val albumId = _state.value.activeAlbum?.id ?: return
+        loadAlbumItems(albumId, reset = true)
+    }
+
+    fun toggleAlbumItemFavourite(item: ApiItem) {
+        val wanted = !item.favourite
+        viewModelScope.launch {
+            try {
+                val updated = app.apiClient.patchItem(item.mediaKey, wanted)
+                ensureActive()
+                _state.update { s ->
+                    val drop = s.albumFavouritesOnly && !updated.favourite
+                    s.copy(
+                        albumItems = if (drop) {
+                            s.albumItems.filterNot { it.mediaKey == updated.mediaKey }
+                        } else {
+                            s.albumItems.map { if (it.mediaKey == updated.mediaKey) updated else it }
+                        },
+                        albumItemsTotal = if (drop) (s.albumItemsTotal - 1).coerceAtLeast(0) else s.albumItemsTotal,
+                        albumItemsNextOffset = if (drop) (s.albumItemsNextOffset - 1).coerceAtLeast(0) else s.albumItemsNextOffset,
+                        photos = s.photos.map { if (it.mediaKey == updated.mediaKey) updated else it }
+                    )
+                }
+            } catch (e: Throwable) {
+                handleException(e, "Could not update favourite.")
+            }
         }
     }
 
@@ -756,12 +792,18 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
         val pageIsLoading = current.albumItemsLoading || current.albumItemsLoadingMore
         if (!reset && (pageIsLoading || !current.albumItemsHasMore)) return
         val offset = if (reset) 0 else current.albumItemsNextOffset
+        val favouritesOnly = current.albumFavouritesOnly
 
         albumItemsLoadJob?.cancel()
         _state.update { it.copy(albumItemsLoading = reset, albumItemsLoadingMore = !reset) }
         albumItemsLoadJob = viewModelScope.launch {
             try {
-                val resp = app.apiClient.albumItems(albumId, offset = offset, limit = 60)
+                val resp = app.apiClient.albumItems(
+                    albumId,
+                    offset = offset,
+                    limit = 60,
+                    favouritesOnly = favouritesOnly
+                )
                 _state.update { s ->
                     val merged = if (reset) resp.items else (s.albumItems + resp.items).distinctBy { it.mediaKey }
                     s.copy(
@@ -1216,6 +1258,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                 vaultItems = emptyList(),
                 vaultAlbums = emptyList(),
                 vaultSelectedAlbumId = null,
+                vaultFavouritesOnly = false,
                 vaultLoading = false,
                 vaultQuery = "",
                 vaultKindFilter = "all",
@@ -1257,12 +1300,40 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
         }
     }
 
+    fun setVaultFavouritesOnly(only: Boolean) {
+        _state.update { it.copy(vaultFavouritesOnly = only) }
+        refreshVaultItems()
+    }
+
+    fun toggleVaultItemFavourite(item: ApiVaultItem) {
+        val wanted = !item.favourite
+        viewModelScope.launch {
+            try {
+                val updated = app.apiClient.patchVaultItem(item.id, favourite = wanted)
+                ensureActive()
+                _state.update { s ->
+                    val drop = s.vaultFavouritesOnly && !updated.favourite
+                    s.copy(
+                        vaultItems = if (drop) {
+                            s.vaultItems.filterNot { it.id == updated.id }
+                        } else {
+                            s.vaultItems.map { if (it.id == updated.id) updated else it }
+                        }
+                    )
+                }
+            } catch (e: Throwable) {
+                handleException(e, "Could not update favourite.")
+            }
+        }
+    }
+
     fun selectVaultAlbum(albumId: String?) {
         vaultSearchJob?.cancel()
         vaultItemsJob?.cancel()
         _state.update {
             it.copy(
                 vaultSelectedAlbumId = albumId,
+                vaultFavouritesOnly = false,
                 vaultItems = emptyList(),
                 vaultLoading = true,
                 vaultQuery = "",
@@ -1276,19 +1347,22 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
         vaultItemsJob?.cancel()
         val s = _state.value
         val requestAlbumId = s.vaultSelectedAlbumId
+        val favouritesOnly = s.vaultFavouritesOnly
         _state.update { it.copy(vaultLoading = true) }
         vaultItemsJob = viewModelScope.launch {
             try {
                 val resp = app.apiClient.vaultItems(
                     query = s.vaultQuery,
                     kind = s.vaultKindFilter,
-                    albumId = requestAlbumId.orEmpty()
+                    albumId = requestAlbumId.orEmpty(),
+                    favouritesOnly = favouritesOnly
                 )
                 ensureActive()
                 if (requestAlbumId != null && resp.albums.none { it.id == requestAlbumId }) {
                     _state.update {
                         it.copy(
                             vaultSelectedAlbumId = null,
+                            vaultFavouritesOnly = false,
                             vaultItems = emptyList(),
                             vaultAlbums = resp.albums,
                             vaultQuery = "",
@@ -1590,6 +1664,7 @@ class AppViewModel(private val app: GpbApp) : ViewModel() {
                     _state.update {
                         it.copy(
                             vaultSelectedAlbumId = null,
+                            vaultFavouritesOnly = false,
                             vaultItems = emptyList(),
                             vaultLoading = true,
                             vaultQuery = "",

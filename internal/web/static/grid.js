@@ -11,11 +11,22 @@
 
   function wireGrid() {
     const grid = document.getElementById("grid");
-    const tools = document.getElementById("picktools");
-    if (!grid || !tools || grid.dataset.wired) return;
+    if (!grid || grid.dataset.wired) return;
     // Every swapped region fires the same event, so the marker is what keeps a nav or banner
     // update from binding this grid a second time.
     grid.dataset.wired = "true";
+
+    const tools = document.getElementById("picktools");
+    const report = window.gpb.bannerIn("pickerror", () => tools || grid);
+    wireStars(grid, report);
+    // Enter on a focused checkbox submits the form through its first submit button, which after
+    // the Save button is taken away is a photo's star — not the pick the keyboard meant to make.
+    grid.addEventListener("keypress", (event) => {
+      if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type === "checkbox") {
+        event.preventDefault();
+      }
+    });
+    if (!tools) return;
 
     const albumID = tools.dataset.album;
     const counter = document.getElementById("pickcount");
@@ -62,6 +73,8 @@
       if (!cell) return;
       // The viewer's button sits on the cell and means "show me this", not "back this up".
       if (event.target.closest("[data-open]")) return;
+      // The star is its own form submission, not a tick on the cell beneath it.
+      if (event.target.closest("[data-star]")) return;
 
       // Taking the toggle over from the browser is what lets one gesture pick a whole range rather
       // than the one box under the pointer. Space on a focused checkbox arrives here as a click
@@ -151,7 +164,8 @@
     }
 
     function send(body, affected, revertTo) {
-      fetch(`/album/${encodeURIComponent(albumID)}/picks`, {
+      const filter = favouriteFilterActive() ? "?favourites=only" : "";
+      fetch(`/album/${encodeURIComponent(albumID)}/picks${filter}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -171,7 +185,59 @@
           report(`That change was not saved (${error.message}).`);
         });
     }
+  }
 
-    const report = window.gpb.bannerIn("pickerror", () => tools);
+  // The star saves in place on every album grid, picking tools or not. A filter showing only
+  // favourites cannot keep a cell whose star was just taken away, so that case reloads.
+  function wireStars(grid, report) {
+    grid.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-star]");
+      if (!button) return;
+      event.preventDefault();
+
+      const wasFavourite = button.getAttribute("aria-pressed") === "true";
+      const url = button.formAction || button.getAttribute("formaction");
+      button.disabled = true;
+
+      fetch(url, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: new URLSearchParams({ favourite: button.value }),
+      })
+        .then((response) => {
+          if (response.status === 401) return window.gpb.signInAgain();
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json();
+        })
+        .then((answer) => {
+          if (!answer) return;
+          const now = Boolean(answer.favourite);
+          if (favouriteFilterActive() && wasFavourite && !now) {
+            window.location.reload();
+            return;
+          }
+          button.value = now ? "no" : "yes";
+          button.setAttribute("aria-pressed", String(now));
+          button.textContent = now ? "★" : "☆";
+          button.setAttribute(
+            "aria-label",
+            `${now ? "Unfavourite" : "Favourite"} ${captionFor(button)}`
+          );
+          button.disabled = false;
+        })
+        .catch((error) => {
+          button.disabled = false;
+          report(`That change was not saved (${error.message}).`);
+        });
+    });
+  }
+
+  function favouriteFilterActive() {
+    return new URLSearchParams(window.location.search).get("favourites") === "only";
+  }
+
+  function captionFor(button) {
+    const cell = button.closest(".grid-cell");
+    return (cell && cell.dataset.caption) || "the photo";
   }
 })();

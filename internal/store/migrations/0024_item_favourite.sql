@@ -1,0 +1,1 @@
+ALTER TABLE media_items ADD COLUMN is_favourite INTEGER NOT NULL DEFAULT 0;

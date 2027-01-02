@@ -301,7 +301,7 @@
   </details>
 </div>
 
-{{if or .ActiveAlbum.ItemCount .Query .Tag (ne .Kind "all")}}
+{{if or .ActiveAlbum.ItemCount .Query .Tag (ne .Kind "all") .FavouritesOnly}}
 {{template "vault-toolbar" .}}
 {{end}}
 
@@ -514,14 +514,16 @@
 {{define "vault-toolbar"}}
 <div class="vault-toolbar">
   <nav class="vault-tabs" aria-label="Vault item type">
-    <a class="vault-tab" href="/vault?kind=all{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "all"}} aria-current="true"{{end}}>All</a>
-    <a class="vault-tab" href="/vault?kind=photo{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "photo"}} aria-current="true"{{end}}>Photos</a>
-    <a class="vault-tab" href="/vault?kind=video{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "video"}} aria-current="true"{{end}}>Videos</a>
-    <a class="vault-tab" href="/vault?kind=file{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}"{{if eq .Kind "file"}} aria-current="true"{{end}}>Files</a>
+    <a class="vault-tab" href="/vault?kind=all{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}{{if .FavouritesOnly}}&favourites=only{{end}}"{{if eq .Kind "all"}} aria-current="true"{{end}}>All</a>
+    <a class="vault-tab" href="/vault?kind=photo{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}{{if .FavouritesOnly}}&favourites=only{{end}}"{{if eq .Kind "photo"}} aria-current="true"{{end}}>Photos</a>
+    <a class="vault-tab" href="/vault?kind=video{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}{{if .FavouritesOnly}}&favourites=only{{end}}"{{if eq .Kind "video"}} aria-current="true"{{end}}>Videos</a>
+    <a class="vault-tab" href="/vault?kind=file{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}{{if .FavouritesOnly}}&favourites=only{{end}}"{{if eq .Kind "file"}} aria-current="true"{{end}}>Files</a>
+    <a class="vault-tab" href="/vault?kind={{.Kind}}{{if .AlbumID}}&album={{urlquery .AlbumID}}{{end}}{{if .Query}}&q={{urlquery .Query}}{{end}}{{if .Tag}}&tag={{urlquery .Tag}}{{end}}{{if not .FavouritesOnly}}&favourites=only{{end}}"{{if .FavouritesOnly}} aria-current="true"{{end}}>★ Favourites</a>
   </nav>
   <form method="get" action="/vault" class="vault-filters" role="search">
     {{if .AlbumID}}<input type="hidden" name="album" value="{{.AlbumID}}">{{end}}
     <input type="hidden" name="kind" value="{{.Kind}}">
+    {{if .FavouritesOnly}}<input type="hidden" name="favourites" value="only">{{end}}
     <label class="sr-only" for="vault-filter-q">Search vault</label>
     <input type="search" id="vault-filter-q" name="q" value="{{.Query}}" placeholder="Filter by filename, note, or tag">
     {{if .AvailableTag}}
@@ -535,7 +537,7 @@
     </select>
     {{end}}
     <button type="submit">Filter</button>
-    {{if or .Query (ne .Kind "all") .Tag}}<a href="/vault{{if .AlbumID}}?album={{urlquery .AlbumID}}{{end}}" class="small">Clear</a>{{end}}
+    {{if or .Query (ne .Kind "all") .Tag .FavouritesOnly}}<a href="/vault{{if .AlbumID}}?album={{urlquery .AlbumID}}{{end}}" class="small">Clear</a>{{end}}
   </form>
 </div>
 {{end}}
@@ -558,6 +560,17 @@
     <span class="vault-meta small muted">{{.Item.DateLabel}} · {{.Item.SizeLabel}}{{if .Item.FromLib}} · from library{{end}}</span>
     <span class="vault-tags">{{$ret := .ReturnAlbum}}{{range .Item.Tags}}<a class="vault-tag" href="/vault?{{if $ret}}album={{urlquery $ret}}&{{end}}tag={{urlquery .}}">{{.}}</a>{{end}}</span>
     <span class="vault-cell-actions">
+      <form method="post" action="/vault/item/{{.Item.ID}}/favourite">
+        <input type="hidden" name="favourite" value="{{if .Item.Favourite}}no{{else}}yes{{end}}">
+        <input type="hidden" name="return_album" value="{{.ReturnAlbum}}">
+        <input type="hidden" name="return_kind" value="{{.ReturnKind}}">
+        <input type="hidden" name="return_q" value="{{.ReturnQuery}}">
+        <input type="hidden" name="return_tag" value="{{.ReturnTag}}">
+        <input type="hidden" name="return_favourites" value="{{if .ReturnFavourites}}only{{end}}">
+        <button type="submit" class="vault-star" data-vault-star
+                aria-pressed="{{if .Item.Favourite}}true{{else}}false{{end}}"
+                aria-label="{{if .Item.Favourite}}Unfavourite{{else}}Favourite{{end}} {{.Item.Filename}}">{{if .Item.Favourite}}★{{else}}☆{{end}}</button>
+      </form>
       <a href="/vault/file/{{.Item.ID}}?download=1" class="small">Download</a>
       <a href="/vault/item/{{.Item.ID}}/edit{{if .ReturnAlbum}}?return_album={{urlquery .ReturnAlbum}}{{end}}" class="small" data-vault-edit>Edit</a>
       <form method="post" action="/vault/item/{{.Item.ID}}/delete"
@@ -673,6 +686,17 @@
           </div>
         </div>
         <div class="vault-file-actions">
+          <form method="post" action="/vault/item/{{.ID}}/favourite">
+            <input type="hidden" name="favourite" value="{{if .Favourite}}no{{else}}yes{{end}}">
+            <input type="hidden" name="return_album" value="{{$.AlbumID}}">
+            <input type="hidden" name="return_kind" value="{{$.Kind}}">
+            <input type="hidden" name="return_q" value="{{$.Query}}">
+            <input type="hidden" name="return_tag" value="{{$.Tag}}">
+            <input type="hidden" name="return_favourites" value="{{if $.FavouritesOnly}}only{{end}}">
+            <button type="submit" class="vault-star" data-vault-star
+                    aria-pressed="{{if .Favourite}}true{{else}}false{{end}}"
+                    aria-label="{{if .Favourite}}Unfavourite{{else}}Favourite{{end}} {{.Filename}}">{{if .Favourite}}★{{else}}☆{{end}}</button>
+          </form>
           <a class="btn" href="/vault/file/{{.ID}}?download=1">Download</a>
           <a class="btn-link small" href="/vault/item/{{.ID}}/edit{{if $.ActiveAlbum}}?return_album={{urlquery $.AlbumID}}{{end}}" data-vault-edit>Edit</a>
           <form method="post" action="/vault/item/{{.ID}}/delete"
@@ -701,7 +725,10 @@
 
 {{if and (not .MediaCells) (not .Files)}}
 <section class="empty">
-  {{if .ActiveAlbum}}
+  {{if .FavouritesOnly}}
+    <p>No favourites match this view yet.</p>
+    <p><a href="/vault{{if .AlbumID}}?album={{urlquery .AlbumID}}{{end}}">Show all items</a>{{if .AlbumID}} · <a href="/vault">Back to vault</a>{{end}}</p>
+  {{else if .ActiveAlbum}}
     {{if .ActiveAlbum.ItemCount}}
     <p>No items in this album match the current filter.</p>
     <p><a href="/vault?album={{urlquery .AlbumID}}">Clear filter</a> · <a href="/vault">Back to vault</a></p>

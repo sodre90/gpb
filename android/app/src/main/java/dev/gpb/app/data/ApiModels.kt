@@ -112,7 +112,8 @@ data class ApiItem(
     val state: String = "",
     @SerialName("is_local") val isLocal: Boolean = false,
     @SerialName("thumb_url") val thumbUrl: String = "",
-    @SerialName("image_url") val imageUrl: String? = null
+    @SerialName("image_url") val imageUrl: String? = null,
+    val favourite: Boolean = false
 )
 
 @Serializable
@@ -266,6 +267,11 @@ data class PatchAlbumRequest(
 )
 
 @Serializable
+data class PatchItemRequest(
+    val favourite: Boolean
+)
+
+@Serializable
 data class AddAlbumItemsRequest(
     @SerialName("media_keys") val mediaKeys: List<String>
 )
@@ -370,7 +376,8 @@ data class ApiVaultItem(
     @SerialName("source_media_key") val sourceMediaKey: String? = null,
     @SerialName("thumb_url") val thumbUrl: String? = null,
     @SerialName("file_url") val fileUrl: String = "",
-    @SerialName("download_url") val downloadUrl: String = ""
+    @SerialName("download_url") val downloadUrl: String = "",
+    val favourite: Boolean = false
 )
 
 @Serializable
@@ -398,7 +405,8 @@ data class VaultItemsResponse(
 data class PatchVaultItemRequest(
     val notes: String? = null,
     val tags: List<String>? = null,
-    @SerialName("album_ids") val albumIds: List<String>? = null
+    @SerialName("album_ids") val albumIds: List<String>? = null,
+    val favourite: Boolean? = null
 )
 
 @Serializable

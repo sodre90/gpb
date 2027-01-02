@@ -37,6 +37,7 @@ type apiItem struct {
 	IsLocal    bool   `json:"is_local"`
 	ThumbURL   string `json:"thumb_url"`
 	ImageURL   string `json:"image_url,omitempty"`
+	Favourite  bool   `json:"favourite"`
 }
 
 type apiAlbum struct {
@@ -63,6 +64,7 @@ func apiItemFor(item store.MediaItem) apiItem {
 		State:     string(item.State),
 		IsLocal:   store.IsLocalKey(item.MediaKey),
 		ThumbURL:  "/thumb/" + url.PathEscape(item.MediaKey),
+		Favourite: item.Favourite,
 	}
 	if !item.CapturedAt.IsZero() {
 		out.CapturedAt = item.CapturedAt.UTC().Format(time.RFC3339)
@@ -509,13 +511,14 @@ func (s *Server) handleAPIAlbumItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset, limit := parseAPIPagination(r)
-	total, err := s.store.AlbumItemCount(albumID)
+	favouritesOnly := r.URL.Query().Get("favourites") == onlyFavourites
+	total, err := s.store.AlbumItemCountFiltered(albumID, favouritesOnly)
 	if err != nil {
 		log.Printf("web: api counting album items: %v", err)
 		writeAPIError(w, http.StatusInternalServerError, "could not count album items")
 		return
 	}
-	items, err := s.store.AlbumPage(albumID, offset, limit)
+	items, err := s.store.AlbumPageFiltered(albumID, favouritesOnly, offset, limit)
 	if err != nil {
 		log.Printf("web: api listing album items: %v", err)
 		writeAPIError(w, http.StatusInternalServerError, "could not list album items")
@@ -534,6 +537,39 @@ func (s *Server) handleAPIAlbumItems(w http.ResponseWriter, r *http.Request) {
 		"has_more":    nextOffset < total,
 		"next_offset": nextOffset,
 	})
+}
+
+// handleAPIItemPatch stars or unstars one library item. The request has to name the state it
+// wants: a missing field is a malformed request, not an instruction to flip.
+func (s *Server) handleAPIItemPatch(w http.ResponseWriter, r *http.Request) {
+	mediaKey := r.PathValue("key")
+	var req struct {
+		Favourite *bool `json:"favourite"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "malformed JSON request")
+		return
+	}
+	if req.Favourite == nil {
+		writeAPIError(w, http.StatusBadRequest, "favourite is required")
+		return
+	}
+	if _, err := s.store.Item(mediaKey); err != nil {
+		writeAPIError(w, http.StatusNotFound, "item not found")
+		return
+	}
+	if err := s.store.SetItemFavourite(mediaKey, *req.Favourite); err != nil {
+		log.Printf("web: api setting item favourite %s: %v", mediaKey, err)
+		writeAPIError(w, http.StatusInternalServerError, "could not update item")
+		return
+	}
+	updated, err := s.store.Item(mediaKey)
+	if err != nil {
+		log.Printf("web: api reading updated item %s: %v", mediaKey, err)
+		writeAPIError(w, http.StatusInternalServerError, "could not read item")
+		return
+	}
+	writeVaultJSON(w, http.StatusOK, apiItemFor(updated))
 }
 
 func (s *Server) streamLocalMultipart(r *http.Request, albumID string) ([]store.MediaItem, error) {

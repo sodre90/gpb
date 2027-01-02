@@ -3,9 +3,9 @@
 <nav class="pager" aria-label="Grid pages">
   {{/* An album grid runs oldest first, unlike every-photo which runs newest first, so paging
        forward here walks towards today. */}}
-  {{if gt .Page 1}}<a href="/album/{{.ID}}?page={{.PrevPage}}">← Older page</a>{{end}}
+  {{if gt .Page 1}}<a href="/album/{{.ID}}?page={{.PrevPage}}{{if .FavouritesOnly}}&favourites=only{{end}}">← Older page</a>{{end}}
   <span class="muted">Page {{.Page}} of {{.Pages}}</span>
-  {{if lt .Page .Pages}}<a href="/album/{{.ID}}?page={{.NextPage}}">Newer page →</a>{{end}}
+  {{if lt .Page .Pages}}<a href="/album/{{.ID}}?page={{.NextPage}}{{if .FavouritesOnly}}&favourites=only{{end}}">Newer page →</a>{{end}}
 </nav>
 {{end}}
 {{end}}
@@ -14,7 +14,7 @@
      cells and so nothing to lose. It stops being live the moment it has cells in it: from then on
      a re-render would throw away whichever pick was half-made when the message arrived. */}}
 {{define "albumlisting"}}
-<div id="live-album-listing"{{if .Running}} data-live="run" data-live-src="/live/album/{{.ID}}/listing"{{end}}>
+<div id="live-album-listing"{{if .Running}} data-live="run" data-live-src="/live/album/{{.ID}}/listing{{if .FavouritesOnly}}?favourites=only{{end}}"{{end}}>
   {{if .Running}}
   <p class="banner" role="status">{{.Activity}} in progress — this album is being walked.</p>
   {{/* The skeleton stays until the walk is over. A walk that writes its rows in batches would
@@ -33,6 +33,7 @@
 {{if .Items}}
 <form method="post" action="/album/{{.ID}}/picks" id="pickform">
   <input type="hidden" name="page" value="{{.Page}}">
+  {{if .FavouritesOnly}}<input type="hidden" name="favourites" value="only">{{end}}
   {{if .Picking}}
   <div class="actions" id="picktools" data-album="{{.ID}}">
     <button type="button" data-scope="album" data-selected="true">Pick all {{count .Total}}</button>
@@ -61,13 +62,17 @@
 </div>
 {{else}}
 <section class="empty">
-  {{if .IsLocal}}
+  {{if .FavouritesOnly}}
+    <p>No favourites in this album yet.</p>
+    <p><a href="/album/{{.ID}}">Show all items</a></p>
+  {{else if .IsLocal}}
     <p>This local album is empty. Upload photos or videos above to add them.</p>
   {{else if eq .UpstreamTotal 0}}
     <p>Google says this album is empty.</p>
   {{else}}
     <p>Nothing listed for this album yet.</p>
     <form method="post" action="/album/{{.ID}}/refresh">
+      {{if .FavouritesOnly}}<input type="hidden" name="favourites" value="only">{{end}}
       <button type="submit" class="primary">Refresh from Google</button>
     </form>
   {{end}}
@@ -90,6 +95,7 @@
   {{if not .IsLocal}}
   <form method="post" action="/album/{{.ID}}/grid-mode" class="mode-form">
     <input type="hidden" name="page" value="{{.Page}}">
+    {{if .FavouritesOnly}}<input type="hidden" name="favourites" value="only">{{end}}
     <label for="grid-mode">Back up</label>
     <select id="grid-mode" name="mode">
       <option value="none" {{if eq .Mode "none"}}selected{{end}}>Nothing</option>
@@ -101,11 +107,13 @@
   {{if not .Running}}
     <form method="post" action="/album/{{.ID}}/refresh">
       <input type="hidden" name="page" value="{{.Page}}">
+      {{if .FavouritesOnly}}<input type="hidden" name="favourites" value="only">{{end}}
       <button type="submit">Refresh from Google</button>
     </form>
   {{end}}
   {{end}}
-  {{if .BackedUp}}
+  <a class="btn{{if .FavouritesOnly}} primary{{end}}" href="{{if .FavouritesOnly}}/album/{{.ID}}{{else}}/album/{{.ID}}?favourites=only{{end}}"{{if .FavouritesOnly}} aria-current="true"{{end}}>★ Favourites</a>
+  {{if .AllBackedUp}}
     <a class="btn" href="/album/{{.ID}}/download">Download album (.zip)</a>
   {{end}}
 </div>
@@ -117,6 +125,7 @@
     Files added here stay on this server and are never uploaded to or read from Google Photos.
   </p>
   <form method="post" action="/album/{{.ID}}/upload" enctype="multipart/form-data" class="albums-upload-form">
+    {{if .FavouritesOnly}}<input type="hidden" name="favourites" value="only">{{end}}
     <div class="dropzone">
       <input type="file" id="local-upload-files" name="files" class="dropzone-input" multiple required>
       <label for="local-upload-files" class="dropzone-area">
@@ -132,6 +141,7 @@
     <summary class="small">Rename or delete local album</summary>
     <div class="actions">
       <form method="post" action="/album/{{.ID}}/rename" class="albums-rename-form">
+        {{if .FavouritesOnly}}<input type="hidden" name="favourites" value="only">{{end}}
         <label class="sr-only" for="local-rename-title">New title</label>
         <input type="text" id="local-rename-title" name="title" value="{{.Title}}" required>
         <button type="submit">Rename</button>

@@ -64,6 +64,8 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
@@ -130,6 +132,7 @@ fun VaultScreen(
     items: List<ApiVaultItem>,
     albums: List<ApiVaultAlbum>,
     kindFilter: String,
+    favouritesOnly: Boolean,
     query: String,
     selectedAlbumId: String?,
     warnings: List<String>,
@@ -144,6 +147,8 @@ fun VaultScreen(
     onRecoverVault: (recoveryKey: String, passphrase: String, confirm: String, onDone: () -> Unit) -> Unit,
     onLockVault: () -> Unit,
     onKindFilterChange: (String) -> Unit,
+    onToggleFavouritesOnly: (Boolean) -> Unit,
+    onToggleItemFavourite: (ApiVaultItem) -> Unit,
     onQueryChange: (String) -> Unit,
     onSelectAlbum: (String?) -> Unit,
     onCreateAlbum: (String) -> Unit,
@@ -203,6 +208,7 @@ fun VaultScreen(
                 items = items,
                 albums = albums,
                 kindFilter = kindFilter,
+                favouritesOnly = favouritesOnly,
                 query = query,
                 selectedAlbumId = selectedAlbumId,
                 warnings = warnings,
@@ -212,6 +218,8 @@ fun VaultScreen(
                 onRefresh = onRefresh,
                 onLock = onLockVault,
                 onKindFilterChange = onKindFilterChange,
+                onToggleFavouritesOnly = onToggleFavouritesOnly,
+                onToggleItemFavourite = onToggleItemFavourite,
                 onQueryChange = onQueryChange,
                 onSelectAlbum = onSelectAlbum,
                 onCreateAlbum = onCreateAlbum,
@@ -741,6 +749,7 @@ private fun VaultUnlockedContent(
     items: List<ApiVaultItem>,
     albums: List<ApiVaultAlbum>,
     kindFilter: String,
+    favouritesOnly: Boolean,
     query: String,
     selectedAlbumId: String?,
     warnings: List<String>,
@@ -750,6 +759,8 @@ private fun VaultUnlockedContent(
     onRefresh: () -> Unit,
     onLock: () -> Unit,
     onKindFilterChange: (String) -> Unit,
+    onToggleFavouritesOnly: (Boolean) -> Unit,
+    onToggleItemFavourite: (ApiVaultItem) -> Unit,
     onQueryChange: (String) -> Unit,
     onSelectAlbum: (String?) -> Unit,
     onCreateAlbum: (String) -> Unit,
@@ -765,7 +776,7 @@ private fun VaultUnlockedContent(
     onAfterSystemPicker: () -> Unit,
     onOpenItem: (Int) -> Unit
 ) {
-    var selectedIds by remember(selectedAlbumId, kindFilter, query) {
+    var selectedIds by remember(selectedAlbumId, kindFilter, favouritesOnly, query) {
         mutableStateOf<Set<String>>(emptySet())
     }
     val selectionMode = selectedIds.isNotEmpty()
@@ -1035,6 +1046,11 @@ private fun VaultUnlockedContent(
                                 label = { Text(label) }
                             )
                         }
+                        FilterChip(
+                            selected = favouritesOnly,
+                            onClick = { onToggleFavouritesOnly(!favouritesOnly) },
+                            label = { Text("★ Favourites") }
+                        )
                     }
                 }
             }
@@ -1049,10 +1065,11 @@ private fun VaultUnlockedContent(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            text = if (activeAlbum != null && query.isBlank() && kindFilter == "all") {
-                                "This vault album is empty. Tap Upload to Vault to add items."
-                            } else {
-                                "No encrypted items match this view."
+                            text = when {
+                                favouritesOnly -> "No favourite items match this view."
+                                activeAlbum != null && query.isBlank() && kindFilter == "all" ->
+                                    "This vault album is empty. Tap Upload to Vault to add items."
+                                else -> "No encrypted items match this view."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1077,7 +1094,8 @@ private fun VaultUnlockedContent(
                         },
                         onLongClick = {
                             selectedIds = selectedIds + item.id
-                        }
+                        },
+                        onToggleFavourite = { onToggleItemFavourite(item) }
                     )
                 }
             }
@@ -1457,7 +1475,8 @@ private fun VaultGridCell(
     selected: Boolean,
     selectionMode: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onToggleFavourite: () -> Unit
 ) {
     val context = LocalContext.current
     Box(
@@ -1523,6 +1542,24 @@ private fun VaultGridCell(
                         .size(16.dp)
                 )
             }
+        }
+
+        IconButton(
+            onClick = onToggleFavourite,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(2.dp)
+                .size(32.dp)
+        ) {
+            Icon(
+                imageVector = if (item.favourite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                contentDescription = if (item.favourite) "Unfavourite" else "Favourite",
+                tint = if (item.favourite) Color(0xFFF59E0B) else Color.White,
+                modifier = Modifier
+                    .size(20.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                    .padding(2.dp)
+            )
         }
 
         if (selectionMode) {

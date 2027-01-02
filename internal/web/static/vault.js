@@ -15,6 +15,7 @@
   wireCopyButtons();
   wirePrintButtons();
   wireConfirmForms();
+  wireVaultStars();
   wireLoadingForms();
   wireDropzones();
   wireThumbShimmer();
@@ -55,6 +56,66 @@
         event.preventDefault();
       }
     });
+  }
+
+  // The star saves in place and updates itself, because a grid of encrypted thumbnails should
+  // not reload just to draw one glyph. A filter showing only favourites drops a cell whose star
+  // was taken away, so that case reloads.
+  function wireVaultStars() {
+    document.addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const button = target.closest("[data-vault-star]");
+      if (!button) return;
+      const form = button.closest("form");
+      if (!form) return;
+      event.preventDefault();
+
+      const wasFavourite = button.getAttribute("aria-pressed") === "true";
+      const filename = button.closest(".vault-cell, .vault-file")?.dataset.filename || "item";
+      button.disabled = true;
+
+      fetch(form.action, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: new URLSearchParams(new FormData(form)),
+      })
+        .then((response) => {
+          if (response.status === 401) {
+            if (window.gpb && window.gpb.signInAgain) window.gpb.signInAgain();
+            else window.location.replace("/login");
+            return null;
+          }
+          if (response.status === 403) {
+            window.location.replace("/vault");
+            return null;
+          }
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json();
+        })
+        .then((answer) => {
+          if (!answer) return;
+          const now = Boolean(answer.favourite);
+          if (favouriteFilterActive() && wasFavourite && !now) {
+            window.location.reload();
+            return;
+          }
+          button.setAttribute("aria-pressed", String(now));
+          button.textContent = now ? "★" : "☆";
+          button.setAttribute("aria-label", `${now ? "Unfavourite" : "Favourite"} ${filename}`);
+          const input = form.querySelector('input[name="favourite"]');
+          if (input) input.value = now ? "no" : "yes";
+          button.disabled = false;
+        })
+        .catch((error) => {
+          button.disabled = false;
+          window.alert(`Could not update favourite (${error.message}).`);
+        });
+    });
+  }
+
+  function favouriteFilterActive() {
+    return new URLSearchParams(window.location.search).get("favourites") === "only";
   }
 
   function wireThumbShimmer() {
