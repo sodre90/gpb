@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.4 — 2027-01-02
+
+- **Photos and videos can now be starred inside albums and vault albums.** Each item in a
+  regular album (`/album/{id}`, Google Photos or local) and each photo/video in the vault has a
+  star toggle that saves in place, and the album toolbar and vault toolbar gain a `★ Favourites`
+  filter that narrows the grid to starred items. Pagination, timeline windows, picking, vault
+  files and the Android album detail and vault screens follow the filter, so a filtered view
+  only picks or clears what it shows.
+- **Favourites are stored locally by gpb.** Regular items gain a `media_items.is_favourite`
+  column (migration 0024) that survives re-listing; vault items keep a `favourite` flag in the
+  encrypted vault index. `PATCH /api/v1/items/{key}` and the vault item PATCH accept
+  `favourite`, and the Android app exposes the same star toggle and Favourites filter.
+
 ## 0.9.3 — 2026-12-29
 
 - **The `/vault` list page now stays responsive on large encrypted libraries.** `/vault` paginates
